@@ -258,7 +258,7 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
       assert.doesNotMatch(page, /Check the build and keep the existing behavior\./);
       assert.match(page, /<h3>Last message<\/h3>/);
       assert.match(page, /<li><strong>Changed<\/strong> <code>app\.css<\/code>\.<\/li>/);
-      assert.match(page, /<a href="https:\/\/example\.test\/guide">Guide<\/a>/);
+      assert.match(page, /<a href="https:\/\/example\.test\/guide" target="_blank" rel="noopener noreferrer">Guide<\/a>/);
       assert.match(page, /<pre><code class="language-sh">npm test\n<\/code><\/pre>/);
       assert.match(page, /&lt;img src=x onerror=alert\(1\)&gt;/);
       assert.match(page, /Remote image/);

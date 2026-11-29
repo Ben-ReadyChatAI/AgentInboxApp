@@ -970,7 +970,8 @@ input[switch] { flex: none; margin: 0; }
 .markdown :is(h1, h2, h3, h4, h5, h6) { font-size: var(--t-body); line-height: var(--lh-body); font-weight: var(--w-semibold); }
 .markdown :is(ul, ol) { padding-inline-start: var(--space-6); }
 .markdown li + li { margin-block-start: var(--space-1); }
-.markdown a { text-decoration: underline; text-underline-offset: 0.18em; }
+:is(.markdown, .message-text, .question, .question-more, .reply) a { text-decoration: underline; text-underline-offset: 0.18em; overflow-wrap: anywhere; }
+.from-you .message-text a { color: inherit; }
 .markdown code { font-family: var(--font-mono); font-size: 0.88em; background: var(--surface); }
 .markdown :not(pre) > code { padding: 0.1em 0.3em; border-radius: var(--r-code); }
 .markdown pre {

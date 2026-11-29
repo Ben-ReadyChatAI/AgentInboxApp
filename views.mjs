@@ -13,7 +13,28 @@ const csrfField = value => `<input type="hidden" name="csrf" value="${value}">`;
 const dismissForm = (item, csrf, attributes = '') => `<form class="dismiss" method="post" action="/questions/${item.id}">
   ${csrfField(csrf)}<button type="submit" name="dismiss" value="1"${attributes}>Dismiss</button>
 </form>`;
-const markdown = new MarkdownIt({ html: false, breaks: true });
+const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
+// Web links open outside the app, so tapping one never strands the installed app on another site.
+const external = href => /^https?:\/\//i.test(href);
+markdown.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
+  if (external(tokens[index].attrGet('href') || '')) {
+    tokens[index].attrSet('target', '_blank');
+    tokens[index].attrSet('rel', 'noopener noreferrer');
+  }
+  return renderer.renderToken(tokens, index, options);
+};
+// Plain text from agents and the operator: escaped, with bare web addresses made tappable.
+function linkText(text) {
+  let html = '';
+  let last = 0;
+  for (const match of markdown.linkify.match(text) || []) {
+    if (!external(match.url)) continue;
+    html += escape(text.slice(last, match.index)) +
+      `<a href="${escape(match.url)}" target="_blank" rel="noopener noreferrer">${escape(match.text)}</a>`;
+    last = match.lastIndex;
+  }
+  return html + escape(text.slice(last));
+}
 // Replies should never trigger an image request just by being opened.
 markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content || 'Image');
 for (const type of ['th_open', 'td_open']) {
@@ -225,7 +246,7 @@ export function sessionReply(item) {
           <p class="meta"><strong>${message.state ? 'You' : escape(item.provider)}</strong><span>${[
             message === latestReply ? 'Latest reply' : '', age(message.at), message.state === 'accepted' ? 'Submitted' : '',
           ].filter(Boolean).join(' · ')}</span></p>
-          ${message.state ? `<p class="message-text">${escape(message.text)}</p>${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
+          ${message.state ? `<p class="message-text">${linkText(message.text)}</p>${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
             `<div class="markdown">${markdown.render(message.text)}</div>`}
         </li>`).join('')}
       </ol>` : '<p class="empty">No visible reply yet.</p>'}
@@ -291,12 +312,12 @@ export function questionDetail(item, csrf, error = '', draft = '', reuse = true)
     <article class="question-page">
       <p class="meta">${escape(item.run_id)} · ${localWhen(item.created_at)}</p>
       ${intro ? `<p class="meta">${escape(intro)}</p>` : ''}
-      <h1 class="question">${escape(lead)}</h1>
-      ${rest.length ? `<p class="question-more">${escape(rest.join('\n\n'))}</p>` : ''}
+      <h1 class="question">${linkText(lead)}</h1>
+      ${rest.length ? `<p class="question-more">${linkText(rest.join('\n\n'))}</p>` : ''}
       ${error ? `<p class="error" id="answer-error" role="alert">${escape(error)}</p>` : ''}
       ${answered ? `<section class="answer">
         <h2>${item.answered_via === 'dismissed' ? 'Dismissed' : 'Answer saved'}</h2>
-        <p class="reply">${escape(item.answer)}</p>
+        <p class="reply">${linkText(item.answer)}</p>
         <p class="meta">${localWhen(item.answered_at)} · ${item.answered_via === 'telegram' ? 'Telegram' : 'Web'}</p>
       </section>` : `<form class="answer-form" method="post" action="/questions/${item.id}">
         ${csrfField(csrf)}
@@ -344,7 +365,7 @@ export function channelFragment(name, { messages, older }) {
       const stamp = !i || new Date(item.created_at) - new Date(messages[i - 1].created_at) > pause;
       return `<li class="message ${item.sender === 'operator' ? 'from-you' : ''}">
       <p class="meta${stamp ? ' stamp' : ' visually-hidden'}"><strong>${item.sender === 'operator' ? 'You' : escape(name)}</strong><span>${localWhen(item.created_at)}</span></p>
-      <p class="message-text">${escape(item.text)}</p>
+      <p class="message-text">${linkText(item.text)}</p>
     </li>`;
     }).join('')}
   </ol>` : '<p class="empty">No messages yet.</p>'}`;
