@@ -63,21 +63,38 @@ if (queue) {
       if (updated && current.innerHTML !== updated.innerHTML) current.replaceChildren(...updated.childNodes);
     }
   }
+  // Other tabs keep a fresh copy of Sessions, so the tab opens instantly and the bridge stays warm.
+  const sessionsTab = document.querySelector('.tabs a[href="/sessions"]');
+  let preload;
+  async function preloadSessions() {
+    if (document.hidden || !sessionsTab || location.pathname === '/sessions') return;
+    try {
+      const response = await fetch('/sessions', {
+        headers: { 'X-Inbox-Fragment': 'queue', 'If-None-Match': preload?.revision ?? '' },
+        signal: AbortSignal.timeout?.(4500),
+      });
+      if (response.status === 200) preload = { html: await response.text(), revision: response.headers.get('ETag') };
+      else if (response.status !== 304) preload = undefined;
+    } catch { preload = undefined; }
+  }
   let timer;
   let busy = false;
   async function refresh() {
     if (busy) return;
     busy = true;
     clearTimeout(timer);
+    const preloading = preloadSessions();
     if (!document.hidden && !holdingFocus()) {
       try {
-        const response = await fetch(location.href, {
+        const url = location.href;
+        const response = await fetch(url, {
           headers: { 'X-Inbox-Fragment': 'queue', 'If-None-Match': queue.dataset.revision },
           signal: AbortSignal.timeout?.(4500),
         });
         if (response.status === 200) {
           const next = new DOMParser().parseFromString(await response.text(), 'text/html');
-          if (!holdingFocus()) {
+          // A tab switch during the request makes this response belong to the previous tab.
+          if (url === location.href && !holdingFocus()) {
             const reply = replyScroll();
             if (reply) updateSession(next, reply);
             else {
@@ -95,10 +112,12 @@ if (queue) {
         status.textContent = error.message === '401' ? 'Sign in again to see new questions.' : 'Inbox could not refresh. Retrying…';
       }
     }
+    await preloading;
     busy = false;
     timer = setTimeout(refresh, 5000);
   }
   timer = setTimeout(refresh, 5000);
+  preloadSessions();
   // Hidden pages skip polls, so catch up the moment the page is shown again.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
@@ -187,15 +206,39 @@ if (queue) {
     // A focused button inside the list would pause the polled refresh.
     event.target.closest('button')?.blur();
   });
-  // Leaving the page sends any dismissal still waiting out its undo window.
-  window.addEventListener('pagehide', () => {
+  // Leaving the page or the tab sends any dismissal still waiting out its undo window.
+  function sendWaiting(keepalive) {
     for (const [action, timer] of dismissals) {
       if (timer) {
         clearTimeout(timer);
-        sendDismissal(action, true);
+        sendDismissal(action, keepalive);
       }
     }
+  }
+  window.addEventListener('pagehide', () => sendWaiting(true));
+
+  sessionsTab?.addEventListener('click', event => {
+    if (!preload || location.pathname === '/sessions' || holdingFocus() ||
+        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    try {
+      sendWaiting(false);
+      queue.replaceChildren(...new DOMParser().parseFromString(preload.html, 'text/html').body.childNodes);
+      queue.dataset.revision = preload.revision;
+      queue.setAttribute('aria-label', 'Session list');
+      sessionsTab.parentElement.querySelector('[aria-current]')?.removeAttribute('aria-current');
+      sessionsTab.setAttribute('aria-current', 'page');
+      history.pushState(null, '', '/sessions');
+      // Focus the section, not its heading: focus inside the list pauses the polled refresh.
+      queue.tabIndex = -1;
+      queue.focus();
+    } catch {
+      location.assign('/sessions');
+    }
   });
+  // Back and Forward over that switch simply load the page. A reload keeps the pushed entry
+  // same-document, so the reloaded page needs this listener too.
+  window.addEventListener('popstate', () => location.reload());
 }
 
 const sessionCompose = document.querySelector('[data-session-compose]');
