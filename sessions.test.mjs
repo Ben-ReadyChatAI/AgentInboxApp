@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,152 @@ import openCode from './opencode-sessions.mjs';
 
 const operator = 'o'.repeat(64);
 const origin = 'https://inbox.example.test';
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60)]);
+const dataUrl = (bytes, type = 'image/jpeg') => `data:${type};base64,${bytes.toString('base64')}`;
+
+test('Session images are validated, stored privately, delivered, deduplicated and served only from the conversation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'inbox-images-'));
+  const socket = join(root, 'bridge.sock');
+  const uploads = join(root, 'uploads');
+  const files = join(root, 'agent-output');
+  mkdirSync(files);
+  const at = name => join(files, name);
+  writeFileSync(at('shot.png'), png);
+  writeFileSync(at('fake.png'), 'not an image');
+  writeFileSync(at('secret.txt'), 'private');
+  symlinkSync(at('secret.txt'), at('link.png'));
+  symlinkSync(at('shot.png'), at('alias.png'));
+  mkdirSync(at('folder.png'));
+  assert.equal(spawnSync('mkfifo', [at('pipe.png')]).status, 0);
+  const calls = [];
+  let reject = false;
+  const session = {
+    id: 'codex:pics', title: 'Screenshots', state: 'Idle', method: 'queue',
+    reply: [
+      `Saved the screenshot to ${at('shot.png')}.`, '', `![Plot](${at('shot.png')})`, '',
+      `Also \`${at('fake.png')}\`, ${at('link.png')}, ${at('pipe.png')}, ${at('folder.png')}, ${at('alias.png')},`,
+      `${at('missing.png')} and https://example.test${at('remote.png')}.`,
+    ].join('\n'),
+    replyAt: Date.now() - 60_000,
+    async deliver(text, id, paths) {
+      if (reject) throw Object.assign(new Error('This Codex session is no longer accepting messages.'), { rejected: true });
+      calls.push({ text, id, paths, bytes: paths.map(path => readFileSync(path)) });
+    },
+  };
+  const other = { ...session, id: 'codex:other', reply: 'Nothing to show.' };
+  const sessions = [session, other];
+  const host = createSessionHost({
+    providers: { list: async () => sessions, get: async id => sessions.find(entry => entry.id === id) }, uploads,
+  });
+  const app = createApp({ OPERATOR_KEY: operator, DATABASE_PATH: join(root, 'inbox.sqlite'), INBOX_ORIGIN: origin, AGENT_SESSIONS_SOCKET: socket });
+  try {
+    host.listen(socket);
+    await once(host, 'listening');
+    app.server.listen(0, '127.0.0.1');
+    await once(app.server, 'listening');
+    const base = 'http://127.0.0.1:' + app.server.address().port;
+    const path = '/sessions/codex:pics';
+    const login = await fetch(base + '/login', {
+      method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams({ key: operator, next: path }),
+    });
+    const Cookie = login.headers.get('set-cookie').split(';')[0];
+    const open = async (href = path) => (await fetch(base + href, { headers: { Cookie } })).text();
+    let page = await open();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(page)[1];
+    const freshId = html => /name="id" value="([^"]+)"/.exec(html)[1];
+    const send = (id, text, images, token = csrf) => {
+      const body = new URLSearchParams({ csrf: token, id, text });
+      for (const image of images) body.append('image', image);
+      return fetch(base + path, { method: 'POST', redirect: 'manual', headers: { Cookie, Origin: origin }, body });
+    };
+    assert.match(page, /data-attach hidden/);
+    assert.match(page, /<input type="file" accept="image\/\*" multiple/);
+
+    // Reply images: only the real image files named in this session's reply get a reference.
+    const shown = [...page.matchAll(/<img src="(\/sessions\/codex:pics\/images\/[\w-]{43})" alt="([^"]+)"/g)];
+    assert.deepEqual(shown.map(match => match[2]), ['shot.png', 'alias.png']);
+    assert.match(page, /loading="lazy" decoding="async"/);
+    assert.doesNotMatch(page, /<img[^>]+example\.test/);
+    const shotUrl = shown[0][1];
+    const served = await fetch(base + shotUrl, { headers: { Cookie } });
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get('content-type'), 'image/png');
+    assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(served.headers.get('cache-control'), /^private/);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), png);
+    const anonymous = await fetch(base + shotUrl);
+    assert.match(anonymous.headers.get('content-type'), /^text\/html/, 'Signed-out requests get the sign-in page');
+    assert.equal((await fetch(base + shotUrl.replace('codex:pics', 'codex:other'), { headers: { Cookie } })).status, 404,
+      'A reference from one session does not open in a session that never mentioned the file');
+    await assert.rejects(sessionRequest(socket, shotUrl.replace(/[\w-]{43}$/, 'A'.repeat(43)), undefined, undefined, { bytes: true }), { status: 404 });
+
+    // Uploads: CSRF, type and size are checked before anything is stored or delivered.
+    let id = freshId(page);
+    assert.equal((await send(id, 'Look.', [dataUrl(png, 'image/png')], 'invalid')).status, 403);
+    const svg = dataUrl(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'), 'image/svg+xml');
+    for (const images of [[svg], [dataUrl(Buffer.from('junk bytes'), 'image/png')], ['not a data url'], Array(5).fill(dataUrl(png))]) {
+      const refused = await send(id, 'Look.', images);
+      assert.equal(refused.status, 400);
+      assert.match(await refused.text(), /Attach (JPEG, PNG, WebP or GIF images|up to 4 images)\./);
+    }
+    await assert.rejects(sessionRequest(socket, path, { id, text: 'Look.', images: [Buffer.from('<svg/>').toString('base64')] }), { status: 400 });
+    const oversized = await send(id, 'Look.', [dataUrl(Buffer.alloc(9.5 * 1024 * 1024))]);
+    assert.equal(oversized.status, 413);
+    await assert.rejects(sessionRequest(socket, path, { id, text: '', images: ['A'.repeat(12.5 * 1024 * 1024)] }), { status: 413 });
+    assert.equal((await send(id, '', [])).status, 400, 'An empty message without images is still refused');
+    assert.equal(calls.length, 0);
+    assert.deepEqual(readdirSync(uploads), []);
+
+    // A valid send stores bridge-named private files and hands their paths to the provider.
+    const sent = await send(id, 'Look at these.', [dataUrl(png, 'image/png'), dataUrl(jpeg)]);
+    assert.equal(sent.status, 303);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].text, 'Look at these.');
+    assert.deepEqual(calls[0].paths, [join(uploads, id + '-1.png'), join(uploads, id + '-2.jpg')]);
+    assert.deepEqual(calls[0].bytes, [png, jpeg]);
+    for (const file of calls[0].paths) assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal((await send(id, 'Look at these.', [dataUrl(png, 'image/png'), dataUrl(jpeg)])).status, 303);
+    assert.equal(calls.length, 1, 'A retried send with the same images is deduplicated');
+    for (const images of [[dataUrl(png, 'image/png')], [dataUrl(jpeg), dataUrl(png, 'image/png')], []]) {
+      assert.equal((await send(id, 'Look at these.', images)).status, 409, 'The same ID with different images is refused');
+    }
+
+    // The You bubble shows thumbnails served from the session's own uploads.
+    page = await open(path + '?receipt=' + id);
+    const thumbs = [...page.matchAll(/<img src="([^"]+)" alt="Photo you sent" width="96" height="96" loading="lazy" decoding="async">/g)];
+    assert.equal(thumbs.length, 2);
+    assert.match(page, /Look at these\./);
+    const thumb = await fetch(base + thumbs[1][1], { headers: { Cookie } });
+    assert.equal(thumb.headers.get('content-type'), 'image/jpeg');
+    assert.deepEqual(Buffer.from(await thumb.arrayBuffer()), jpeg);
+
+    // An image alone is a valid message.
+    id = freshId(page);
+    assert.equal((await send(id, '', [dataUrl(png, 'image/png')])).status, 303);
+    assert.equal(calls[1].text, '');
+    assert.deepEqual(calls[1].paths, [join(uploads, id + '-1.png')]);
+    page = await open();
+    assert.equal(page.match(/alt="Photo you sent"/g).length, 3);
+
+    // A rejected delivery removes its files, so nothing is left without a message.
+    id = freshId(page);
+    reject = true;
+    assert.equal((await send(id, 'Too late.', [dataUrl(png, 'image/png')])).status, 409);
+    reject = false;
+    assert.ok(!readdirSync(uploads).some(name => name.startsWith(id)));
+
+    // A file swapped for a symlink after it was listed is refused.
+    rmSync(at('shot.png'));
+    symlinkSync(at('secret.txt'), at('shot.png'));
+    assert.equal((await fetch(base + shotUrl, { headers: { Cookie } })).status, 404);
+    assert.doesNotMatch(await open(), /alt="shot\.png"/);
+  } finally {
+    await app.close();
+    await new Promise(resolve => host.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('Session summaries run on demand and reuse a persisted result across polling and restart', async () => {
   const root = mkdtempSync(join(tmpdir(), 'inbox-summary-'));
@@ -281,7 +427,8 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
       assert.match(page, /&lt;img src=x onerror=alert\(1\)&gt;/);
       assert.match(page, /Remote image/);
       assert.match(page, /<th class="align-right">Result<\/th>/);
-      assert.doesNotMatch(page, /<img\b(?! class="session-icon")|href="javascript:/i);
+      assert.doesNotMatch(page.slice(page.indexOf('data-session-reply'), page.indexOf('</article>')), /<img\b/i);
+      assert.doesNotMatch(page, /href="javascript:/i);
       const csrf = /name="csrf" value="([^"]+)"/.exec(page)[1];
       const nickname = item.id.split(':')[0] + ' <build>';
       const escapedNickname = nickname.replace('<build>', '&lt;build&gt;');
@@ -424,15 +571,18 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
   const responses = {
     initialize: { codexHome: root },
     'thread/loaded/list': { data: [id] },
-    'thread/read': { thread: { id, cwd, path, createdAt, source: 'cli', name: 'Test failures' } },
+    'thread/read': { thread: { id, cwd, path, createdAt, source: 'cli', name: 'Test failures', canAcceptDirectInput: true } },
+    'thread/queue/add': { queuedSubmission: { id: 'queued' } },
   };
+  const queued = [];
   const server = createServer();
   const mock = new WebSocketServer({ server });
   const blocked = Promise.withResolvers();
   let release = Promise.withResolvers();
   let pauseDiscovery = false;
   mock.on('connection', client => client.on('message', async raw => {
-    const { id, method } = JSON.parse(raw);
+    const { id, method, params } = JSON.parse(raw);
+    if (method === 'thread/queue/add') queued.push(params.input);
     if (pauseDiscovery && method === 'thread/loaded/list') {
       blocked.resolve();
       await release.promise;
@@ -451,6 +601,12 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
     assert.equal(session.finishedAt, Date.parse('2026-11-25T14:01:00Z'), 'An aborted turn is not a finished one.');
     assert.equal(session.repo, 'fixture-repo');
     assert.equal(session.startedAt, createdAt * 1000);
+    await session.deliver('See the screenshot.', randomUUID(), ['/state/uploads/a-1.png']);
+    await session.deliver('', randomUUID(), ['/state/uploads/b-1.jpg', '/state/uploads/b-2.png']);
+    assert.deepEqual(queued, [
+      [{ type: 'text', text: 'See the screenshot.', text_elements: [] }, { type: 'localImage', path: '/state/uploads/a-1.png' }],
+      [{ type: 'localImage', path: '/state/uploads/b-1.jpg' }, { type: 'localImage', path: '/state/uploads/b-2.png' }],
+    ], 'Codex receives native image inputs');
 
     pauseDiscovery = true;
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
@@ -551,6 +707,12 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
     assert.equal(authenticated, true);
     assert.equal(message.message.content, 'A message from the phone.');
     assert.equal(message.priority, 'next');
+    const withImage = once(lines, 'line');
+    await item.deliver('What is wrong here?', randomUUID(), ['/state/uploads/c-1.jpg']);
+    assert.equal(JSON.parse((await withImage)[0]).message.message.content,
+      'What is wrong here?\n[Image attached by the operator: /state/uploads/c-1.jpg — open it to view it]');
+    assert.throws(() => item.deliver('x'.repeat(3990), randomUUID(), ['/state/uploads/d-1.jpg']), { rejected: true },
+      'Text and image lines must fit the 4000 characters the running relays accept');
   } finally {
     lines.close();
     if (child.exitCode === null) {

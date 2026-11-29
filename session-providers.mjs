@@ -24,6 +24,13 @@ const titleOf = (name, cwd) => text(name, 150) || basename(cwd || '') || 'Untitl
 const stateOf = state => ({ active: 'Busy', busy: 'Busy', idle: 'Idle', waiting: 'Waiting', shell: 'Shell mode' })[state] || 'Open';
 const rejected = message => Object.assign(new Error(message), { rejected: true });
 const replyHistoryLimit = 6;
+// shortcut: Claude Code and OpenCode get image paths as text, since native image input over their relays is unverified.
+// The relays already running cap text at 4000 characters, so the lines must fit inside it.
+function withImagePaths(text, images = []) {
+  const value = [text, ...images.map(path => `[Image attached by the operator: ${path} — open it to view it]`)].filter(Boolean).join('\n');
+  if (value.length > 4000) throw rejected('Shorten the message to send it with these images.');
+  return value;
+}
 
 function repoOf(cwd) {
   if (typeof cwd !== 'string' || !isAbsolute(cwd)) return '';
@@ -252,12 +259,16 @@ async function loadCodex(codexHome, discovery, dir) {
           'Waiting' : stateOf(thread.status?.type),
         ...codexContext(sessionsRoot, thread.path, thread.preview),
         method: 'queue',
-        deliver: thread.canAcceptDirectInput ? (content, key) => withCodex(socket, codexHome, async send => {
+        deliver: thread.canAcceptDirectInput ? (content, key, images = []) => withCodex(socket, codexHome, async send => {
           const { thread: current } = await send('thread/read', { threadId: thread.id, includeTurns: false });
           if (!isCodexConversation(current) || !current.canAcceptDirectInput) throw rejected('This Codex session is no longer accepting messages.');
           const result = await send('thread/queue/add', {
             threadId: current.id, clientUserMessageId: 'agent-inbox:' + key,
-            input: [{ type: 'text', text: content, text_elements: [] }],
+            // localImage is part of the app-server UserInput schema (codex app-server generate-ts, 0.172.0).
+            input: [
+              ...content ? [{ type: 'text', text: content, text_elements: [] }] : [],
+              ...images.map(path => ({ type: 'localImage', path })),
+            ],
           });
           if (!result?.queuedSubmission?.id) throw new Error('No queue receipt');
         }) : null,
@@ -343,9 +354,11 @@ function loadClaude(claudeHome, root) {
         state: stateOf(record.status),
         ...claudeContext(projects, record),
         method: connected ? 'hook' : 'peer',
-        deliver: connected ? (text, id) => sessionRequest(relay, '/sessions/claude:' + record.sessionId, { text, id }, key)
+        deliver: connected ? async (text, id, images) => sessionRequest(relay, '/sessions/claude:' + record.sessionId,
+          { text: withImagePaths(text, images), id }, key)
           .catch(error => { throw error.status === 409 ? rejected(error.message) : error; }) :
-          record.peerProtocol === 1 && claudeToken(sessions, record) ? (text, id) => sendClaude(sessions, record, text, id) : null,
+          record.peerProtocol === 1 && claudeToken(sessions, record) ?
+            (text, id, images) => sendClaude(sessions, record, withImagePaths(text, images), id) : null,
       }];
     } catch { return []; }
   });
@@ -372,7 +385,7 @@ async function loadOpenCode(root) {
         .map(entry => ({ reply: text(entry?.reply, 6000), replyAt: entry?.replyAt })).filter(entry => entry.reply) : undefined,
       request: requestText(row.request), summary: contextText(row.summary), topic: requestText(row.topic),
       method: 'queue',
-      deliver: (content, id) => sessionRequest(socket, '/sessions/opencode:' + row.id, { text: content, id })
+      deliver: async (content, id, images) => sessionRequest(socket, '/sessions/opencode:' + row.id, { text: withImagePaths(content, images), id })
         .catch(error => { throw error.status === 409 ? rejected(error.message) : error; }),
     }));
   }));

@@ -82,6 +82,8 @@ const icons = {
   more: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>',
   star: '<path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8Z"/>',
   send: '<path d="M12 19V5.5m-6 6 6-6 6 6"/>',
+  photo: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.75"/><path d="m20.5 15.5-4.2-4.2a1 1 0 0 0-1.4 0L7 19"/>',
+  close: '<path d="m7 7 10 10M17 7 7 17"/>',
 };
 const icon = (name, className = 'icon') => `<svg class="${className}" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 const emptyState = (name, text) => `<div class="empty-state">${icon(name, 'empty-icon')}<p class="empty">${text}</p></div>`;
@@ -228,6 +230,17 @@ export function sessionList(sessions) {
 
 const unconfirmedDelivery = 'Delivery could not be confirmed. Check the session before sending again.';
 
+// Fixed boxes keep the thread from jumping while images load or a poll replaces them.
+function sessionImages(item, images, sent) {
+  if (!images?.length) return '';
+  return `<div class="message-images${sent ? ' is-sent' : ''}">${images.map(image => {
+    const src = `/sessions/${escape(item.id)}/images/${escape(image.ref)}`;
+    const alt = sent ? 'Photo you sent' : escape(image.path.split('/').at(-1));
+    const [width, height] = sent ? [96, 96] : [288, 216];
+    return `<a class="session-image" href="${src}"><img src="${src}" alt="${alt}" width="${width}" height="${height}" loading="lazy" decoding="async"></a>`;
+  }).join('')}</div>`;
+}
+
 export function sessionReply(item) {
   const summary = item.summary ? escape(replyPreview(item.summary) || item.summary) :
     item.summaryStatus === 'preparing' ? 'Preparing summary…' :
@@ -256,8 +269,8 @@ export function sessionReply(item) {
           <p class="meta"><strong>${message.state ? 'You' : escape(item.provider)}</strong><span>${[
             message === latestReply ? 'Latest reply' : '', age(message.at), message.state === 'accepted' ? 'Submitted' : '',
           ].filter(Boolean).join(' · ')}</span></p>
-          ${message.state ? `<p class="message-text">${linkText(message.text)}</p>${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
-            `<div class="markdown">${markdown.render(message.text)}</div>`}
+          ${message.state ? `${sessionImages(item, message.images, true)}${message.text ? `<p class="message-text">${linkText(message.text)}</p>` : ''}${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
+            `<div class="markdown">${markdown.render(message.text)}</div>${sessionImages(item, message.images)}`}
         </li>`).join('')}
       </ol>` : '<p class="empty">No visible reply yet.</p>'}
     </div>`;
@@ -293,10 +306,20 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
     <p class="error toast glass" id="queue-status" role="status" hidden></p>
     ${receipt ? `<p class="meta compose" role="status">${receipt === 'accepted' ? 'Submitted to the session.' : unconfirmedDelivery}</p>` : ''}
     ${error ? `<p class="error compose" id="session-error" role="alert">${escape(error)}</p>` : ''}
+    <dialog class="lightbox" data-lightbox aria-label="Image">
+      <form method="dialog"><button class="round glass">${icon('close')}<span class="visually-hidden">Close</span></button></form>
+      <img alt="">
+    </dialog>
     ${item.canSend ? `<form class="compose glass" data-session-compose method="post" action="${path}">
       ${csrfField(csrf)}<input type="hidden" name="id" value="${escape(id)}">
       <label for="session-message" class="visually-hidden">Message this session</label>
       ${item.method === 'peer' ? '<p class="meta">Claude Code may hold messages for approval.</p>' : ''}
+      <p class="meta" data-attach-status role="status" hidden></p>
+      <ul class="attachments" data-attachments aria-label="Photos to send" hidden></ul>
+      <template data-attachment><li><img alt="Photo to send" width="64" height="64"><input type="hidden" name="image">
+        <button type="button" class="remove">${icon('close')}<span class="visually-hidden">Remove photo</span></button></li></template>
+      <button type="button" class="attach" data-attach hidden>${icon('photo')}<span class="visually-hidden">Attach photos</span></button>
+      <input type="file" accept="image/*" multiple class="visually-hidden" tabindex="-1" aria-hidden="true" data-attach-input>
       <textarea id="session-message" name="text" rows="1" required maxlength="4000" placeholder="Message"
         ${error ? 'aria-describedby="session-error"' : ''}>${escape(draft || '')}</textarea>
       <button type="submit" class="primary send">${icon('send')}<span class="visually-hidden">Send</span></button>
