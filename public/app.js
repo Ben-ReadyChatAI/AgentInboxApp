@@ -106,15 +106,32 @@ if (queue) {
       } catch { copies.delete(href); }
     }));
   }
+  // As in Telegram, the top of the screen says "Updating…" while the list catches up and
+  // "Connecting…" while the server cannot be reached. Background polls only show it when slow.
+  const sync = document.querySelector('#sync');
+  let syncShown = 0;
+  function showSync(text) {
+    if (!sync) return;
+    sync.lastElementChild.textContent = text;
+    if (sync.hidden) syncShown = Date.now();
+    sync.hidden = false;
+  }
+  async function hideSync() {
+    if (!sync || sync.hidden) return;
+    // Long enough to read, so a fast update does not flicker.
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, 600 - (Date.now() - syncShown))));
+    sync.hidden = true;
+  }
   let timer;
   let busy = false;
   let again = false;
-  async function refresh() {
+  async function refresh(visible = false) {
     if (busy) return void (again = true);
     busy = true;
     clearTimeout(timer);
     const preloading = preloadTabs();
     if (!document.hidden && !holdingFocus()) {
+      const slow = visible ? showSync('Updating…') : setTimeout(() => showSync('Updating…'), 1000);
       try {
         const url = location.href;
         const response = await fetch(url, {
@@ -138,9 +155,15 @@ if (queue) {
           }
         } else if (response.status !== 304) throw new Error(response.status);
         status.hidden = true;
+        clearTimeout(slow);
+        hideSync();
       } catch (error) {
-        status.hidden = false;
-        status.textContent = error.message === '401' ? 'Sign in again to see new questions.' : 'Inbox could not refresh. Retrying…';
+        clearTimeout(slow);
+        if (error.message === '401' || !sync) {
+          hideSync();
+          status.hidden = false;
+          status.textContent = error.message === '401' ? 'Sign in again to see new questions.' : 'Inbox could not refresh. Retrying…';
+        } else showSync('Connecting…');
       }
     }
     await preloading;
@@ -151,8 +174,10 @@ if (queue) {
   timer = setTimeout(refresh, 5000);
   preloadTabs();
   // Hidden pages skip polls, so catch up the moment the page is shown again.
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-  window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(true); });
+  window.addEventListener('pageshow', event => { if (event.persisted) refresh(true); });
+  addEventListener('offline', () => showSync('Connecting…'));
+  addEventListener('online', () => refresh(true));
 
   // Pull down at the top of a tab to refresh, as in Mail. The page keeps its own rubber-band scroll;
   // the spinner follows the finger and arms past the threshold.

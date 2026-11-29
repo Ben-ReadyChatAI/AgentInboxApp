@@ -156,13 +156,13 @@ export function inbox(view, content, revision, showSessions = false) {
   const tab = (href, name) => `<a href="${href}"${current(name)}>${icon(name)}<span>${tabTitles[name]}</span></a>`;
   return page(tabTitles[view] + ' · Agent Inbox', `<main class="tab-page">
     <div class="pull" aria-hidden="true"></div>
+    <p class="sync" id="sync" role="status" hidden><span class="sync-spinner" aria-hidden="true"></span><span></span></p>
     <header class="masthead">
       <h1>${tabTitles[view]}</h1>
       ${roundLink('/settings', 'more', 'Settings')}
     </header>
     <nav aria-label="Inbox" class="tabs glass">
       ${tab('/', 'pending')}
-      ${tab('/channels', 'channels')}
       ${tab('/?view=answered', 'answered')}
       ${showSessions ? tab('/sessions', 'sessions') : ''}
     </nav>
@@ -323,7 +323,6 @@ export function questionDetail(item, csrf, error = '', draft = '', reuse = true)
     <header class="nav-bar">
       ${backLink(answered ? '/?view=answered' : '/', 'Back to inbox')}
       <p class="channel-title">${escape(item.agent)}</p>
-      ${roundLink('/channels/' + escape(item.agent), 'channels', `Open ${escape(item.agent)} channel`)}
     </header>
     <article class="question-page">
       <p class="meta">${escape(item.run_id)} · ${localWhen(item.created_at)}</p>
