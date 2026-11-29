@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import { deliverPush, deliverTelegram, subscriptionFrom } from './notifications.mjs';
 import { readRelayKey, sessionPath, sessionRequest } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
-import { channelDetail, channelFragment, channelList, inbox, login, page, questionDetail, queueFragment, sessionDetail, sessionList, sessionReply } from './views.mjs';
+import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply } from './views.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
 const secret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
@@ -273,10 +273,10 @@ export function createApp(env) {
       const form = await readForm(req);
       if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
       try {
-        store.answer(id, form.get('answer'), 'web');
+        store.answer(id, reuseAnswer(item, form), 'web');
       } catch (error) {
         if (error.status !== 400 && error.status !== 409) throw error;
-        return html(res, error.status, questionDetail(store.read(id), csrf, error.message, form.get('answer')));
+        return html(res, error.status, questionDetail(store.read(id), csrf, error.message, form.get('answer'), form.has('reuse')));
       }
       return redirect(res, '/');
     }
@@ -354,6 +354,13 @@ async function readJson(req) {
 
 async function readForm(req) {
   return new URLSearchParams(await readBody(req, 'application/x-www-form-urlencoded'));
+}
+
+// The ticked reuse box adds the prefix unless the operator already typed it. store.answer() still checks the length.
+function reuseAnswer(item, form) {
+  const answer = form.get('answer')?.trim();
+  if (!form.has('reuse') || !offersReuse(item) || !answer || /^reuse:/i.test(answer)) return form.get('answer');
+  return reusePrefix + answer;
 }
 
 function cursor(value, fallback) {
