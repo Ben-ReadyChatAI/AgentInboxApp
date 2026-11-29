@@ -323,3 +323,65 @@ test('registered CLI agents independently send, read, and resume their conversat
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a reuse checkbox, ticked by default, adds the prefix to written answers whose prompt asks for it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-reuse-'));
+  const origin = 'https://inbox.example.test';
+  const app = createApp({ INBOX_ORIGIN: origin, OPERATOR_KEY: operator, AGENT_KEYS: JSON.stringify({ writer }), DATABASE_PATH: join(dir, 'test.sqlite') });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + app.server.address().port;
+  try {
+    const login = await fetch(url + '/login', {
+      method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams({ key: operator }),
+    });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const ask = (question, fields) => app.store.create('writer', input(question, fields)).question;
+    const detail = async item => (await fetch(url + '/questions/' + item.id, { headers: { Cookie: cookie } })).text();
+    const reply = async (item, fields) => {
+      const csrf = /name="csrf" value="([^"]+)"/.exec(await detail(item))[1];
+      return fetch(url + '/questions/' + item.id, {
+        method: 'POST', redirect: 'manual', headers: { Cookie: cookie, Origin: origin },
+        body: new URLSearchParams({ csrf, ...fields }),
+      });
+    };
+    const first = 'Where are you based?\n\nReply for this application. Start with “Reuse:” to also save this answer for the same question on other applications.';
+    const second = 'Notice period?\n\nReply with rough notes and JobMatchAI will write the answer. Exact: keeps your wording. Reuse: remembers it for this question across jobs.';
+    const checkbox = /<input id="reuse" type="checkbox" name="reuse"( checked)?>/;
+
+    const ticked = ask(first);
+    const page = await detail(ticked);
+    assert.equal(checkbox.exec(page)?.[1], ' checked');
+    assert.match(page, /<label for="reuse">Reuse this answer on other applications<\/label>/);
+    assert.match(page, /maxlength="1993"/);
+    assert.equal((await reply(ticked, { answer: '  ', reuse: 'on' })).status, 400);
+    assert.equal((await reply(ticked, { answer: 'x'.repeat(1994), reuse: 'on' })).status, 400);
+    assert.equal((await reply(ticked, { answer: ' Chicago, Illinois ', reuse: 'on' })).status, 303);
+    assert.equal(app.store.read(ticked.id).answer, 'Reuse: Chicago, Illinois');
+
+    const unticked = ask(second);
+    assert.equal(checkbox.exec(await detail(unticked))?.[1], ' checked');
+    const failed = await reply(unticked, { answer: ' ' });
+    assert.equal(failed.status, 400);
+    assert.equal(checkbox.exec(await failed.text())?.[1], undefined);
+    assert.equal((await reply(unticked, { answer: 'Two weeks' })).status, 303);
+    assert.equal(app.store.read(unticked.id).answer, 'Two weeks');
+
+    const prefixed = ask(first);
+    assert.equal((await reply(prefixed, { answer: 'reuse: Remote', reuse: 'on' })).status, 303);
+    assert.equal(app.store.read(prefixed.id).answer, 'reuse: Remote');
+
+    const plain = ask('Which logs should I collect?');
+    const plainPage = await detail(plain);
+    assert.doesNotMatch(plainPage, /name="reuse"/);
+    assert.match(plainPage, /maxlength="2000"/);
+    assert.equal((await reply(plain, { answer: 'All of them', reuse: 'on' })).status, 303);
+    assert.equal(app.store.read(plain.id).answer, 'All of them');
+    const choice = ask(second, { choices: ['Yes', 'No'] });
+    assert.doesNotMatch(await detail(choice), /name="reuse"/);
+    assert.equal((await reply(choice, { answer: 'Yes', reuse: 'on' })).status, 303);
+    assert.equal(app.store.read(choice.id).answer, 'Yes');
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

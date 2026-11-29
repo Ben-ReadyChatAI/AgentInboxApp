@@ -221,8 +221,13 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
   </main>`);
 }
 
-export function questionDetail(item, csrf, error = '', draft = '') {
+// Written questions that mention the marker get a checkbox that adds the prefix for the operator.
+export const reusePrefix = 'Reuse: ';
+export const offersReuse = item => !item.choices.length && item.question.includes('Reuse:');
+
+export function questionDetail(item, csrf, error = '', draft = '', reuse = true) {
   const answered = item.status === 'answered';
+  const reusable = offersReuse(item);
   const invalid = error && !answered ? ' aria-invalid="true" aria-describedby="answer-error"' : '';
   return page('Question · Agent Inbox', `<main>
     <a href="${answered ? '/?view=answered' : '/'}" class="back">Back to inbox</a>
@@ -244,8 +249,12 @@ export function questionDetail(item, csrf, error = '', draft = '') {
             <label for="choice-${i}">${escape(choice)}</label>
           </div>`).join('')}
         </fieldset>` : `<label for="answer">Your answer</label>
-          <textarea id="answer" name="answer" rows="4" required maxlength="2000"${invalid}
-            ${invalid ? 'autofocus' : ''}>${escape(draft || '')}</textarea>`}
+          <textarea id="answer" name="answer" rows="4" required maxlength="${2000 - (reusable ? reusePrefix.length : 0)}"${invalid}
+            ${invalid ? 'autofocus' : ''}>${escape(draft || '')}</textarea>
+          ${reusable ? `<div class="choice">
+            <input id="reuse" type="checkbox" name="reuse"${reuse ? ' checked' : ''}>
+            <label for="reuse">Reuse this answer on other applications</label>
+          </div>` : ''}`}
         <button type="submit" class="primary">Send answer</button>
       </form>
       ${dismissForm(item, csrf)}`}
