@@ -17,6 +17,21 @@ function localize(root = document) {
 }
 localize();
 
+// Sending, starring or renaming on a detail page replaces the current history entry instead of adding
+// one, so the edge swipe back leaves the conversation rather than stepping through each message sent.
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (event.defaultPrevented || form.dataset.native || form.method !== 'post' || !form.closest('main.detail')) return;
+  event.preventDefault();
+  try {
+    const response = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form, event.submitter)) });
+    if (response.ok && response.redirected) return location.replace(response.url);
+  } catch { /* Fall through to an ordinary post, which shows any error page. */ }
+  // Message IDs make a repeated send safe: the server recognises it and does not deliver it twice.
+  form.dataset.native = '1';
+  form.requestSubmit(event.submitter?.disabled ? null : event.submitter);
+});
+
 const installButton = document.querySelector('#install-app');
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 if (standalone) document.querySelector('#install-help')?.setAttribute('hidden', '');
