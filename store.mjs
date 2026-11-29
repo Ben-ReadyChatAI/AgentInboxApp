@@ -56,6 +56,7 @@ export function openStore(path) {
       UNIQUE (agent, id)
     );
     CREATE INDEX IF NOT EXISTS messages_channel ON messages(agent, seq);
+    CREATE TABLE IF NOT EXISTS session_favorites (id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS session_nicknames (
       id TEXT PRIMARY KEY, nickname TEXT NOT NULL
     );
@@ -117,6 +118,9 @@ export function openStore(path) {
   const saveNickname = db.prepare(`INSERT INTO session_nicknames (id, nickname) VALUES (?, ?)
     ON CONFLICT(id) DO UPDATE SET nickname = excluded.nickname`);
   const removeNickname = db.prepare('DELETE FROM session_nicknames WHERE id = ?');
+  const readFavorite = db.prepare('SELECT 1 FROM session_favorites WHERE id = ?');
+  const addFavorite = db.prepare('INSERT INTO session_favorites (id) VALUES (?) ON CONFLICT DO NOTHING');
+  const removeFavorite = db.prepare('DELETE FROM session_favorites WHERE id = ?');
 
   return {
     create(agent, input) {
@@ -153,6 +157,8 @@ export function openStore(path) {
     agentForKey: keyHash => agentForKey.get(keyHash)?.name,
     channels: () => channels.all(),
     sessionNickname: id => readNickname.get(id)?.nickname,
+    sessionFavorite: id => !!readFavorite.get(id),
+    favoriteSession: (id, on) => void (on ? addFavorite : removeFavorite).run(id),
     renameSession(id, nickname) {
       if (typeof nickname !== 'string' || nickname.length > sessionNicknameLimit || /[\0\r\n]/.test(nickname)) {
         fail(400, `Use a single line of up to ${sessionNicknameLimit} characters.`);

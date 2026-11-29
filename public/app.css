@@ -56,6 +56,7 @@
   --tint-fill: #0066CC;
   --on-tint: #FFFFFF;
   --red: #D70015;
+  --star: #B25000;
   --destructive-fill: #D70015;
   --on-destructive: #FFFFFF;
 
@@ -203,6 +204,7 @@
     --tint: #4DA3FF;
     --tint-fill: #0A6CFF;
     --red: #FF6165;
+    --star: #FFB340;
     --glass: rgba(38, 38, 43, 0.72);
     --glass-thick: rgba(32, 32, 36, 0.94);
     --glass-rim: rgba(255, 255, 255, 0.22);
@@ -531,7 +533,13 @@ form.compose:focus-within { box-shadow: inset 0 0 0 var(--focus-ring) var(--tint
 p.compose { margin-block-start: var(--space-3); text-align: center; font-size: var(--t-footnote); }
 
 /* Rename opens as a glass popover anchored to its button. */
-.session-rename { grid-column: 3; }
+.nav-bar:has(.nav-actions) { grid-template-columns: var(--tap) minmax(0, 1fr) auto; }
+.nav-actions { grid-column: 3; display: flex; gap: var(--space-2); }
+.nav-actions form { margin: 0; }
+.round.favorite { padding: 0; min-block-size: var(--tap); }
+.favorite[aria-pressed="true"] { color: var(--star); }
+.favorite[aria-pressed="true"] .icon, .row-question .star { fill: currentColor; }
+.row-question .star { inline-size: 1em; block-size: 1em; margin-inline-end: var(--space-1); vertical-align: -0.12em; color: var(--star); stroke-width: 1.5; }
 .session-rename form {
   position: absolute;
   inset-inline: 0;

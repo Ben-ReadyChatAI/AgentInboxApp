@@ -80,6 +80,7 @@ const icons = {
   sessions: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m7.5 9.5 2.5 2.5-2.5 2.5m5 0h4"/>',
   back: '<path d="M14.5 5.5 8 12l6.5 6.5"/>',
   more: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>',
+  star: '<path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8Z"/>',
   send: '<path d="M12 19V5.5m-6 6 6-6 6 6"/>',
 };
 const icon = (name, className = 'icon') => `<svg class="${className}" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -200,20 +201,29 @@ function sessionIndicator(state) {
   return `<span class="session-indicator${state === 'Busy' ? ' is-busy' : ''}" aria-hidden="true"></span>`;
 }
 
-export function sessionList(sessions) {
-  return `<h2>Open coding sessions</h2>
-  ${sessions === null ? emptyState('sessions', 'The session connection is unavailable. The list will retry.') :
-    sessions.length ? `<ul class="queue">
+const working = item => ['Busy', 'Waiting'].includes(item.state);
+
+function sessionRows(sessions) {
+  return `<ul class="queue">
     ${sessions.map(item => {
       const location = item.repo || item.project;
       return `<li><a class="session-row" href="/sessions/${escape(item.id)}">
       ${sessionIcon(item.id)}
-      <span class="row-head"><span class="row-question preview">${escape(item.nickname || item.title)}</span>${item.reply ? ago(item.replyAt) : ''}${sessionIndicator(item.state)}</span>
+      <span class="row-head"><span class="row-question preview">${item.favorite ? icon('star', 'icon star') : ''}${escape(item.nickname || item.title)}</span>${working(item) ? '<time>now</time>' : item.reply ? ago(item.replyAt) : ''}${sessionIndicator(item.state)}</span>
       <span class="meta">${escape(item.provider)}${location ? ' · ' + escape(location) : ''} · ${escape(item.state)}${item.canSend ? '' : ' · Read only'}</span>
       <span class="meta preview">${escape(replyPreview(item.reply || '') || 'No visible reply yet')}</span>
     </a></li>`;
     }).join('')}
-  </ul>` : emptyState('sessions', 'Open Codex, Claude Code, OpenCode, or Antigravity on your computer to see a session here.')}`;
+  </ul>`;
+}
+
+export function sessionList(sessions) {
+  if (sessions === null) return `<h2>Open coding sessions</h2>${emptyState('sessions', 'The session connection is unavailable. The list will retry.')}`;
+  if (!sessions.length) return `<h2>Open coding sessions</h2>${emptyState('sessions', 'Open Codex, Claude Code, OpenCode, or Antigravity on your computer to see a session here.')}`;
+  const favorites = sessions.filter(item => item.favorite);
+  const others = sessions.filter(item => !item.favorite);
+  return `${favorites.length ? `<h2>Favorites</h2>${sessionRows(favorites)}` : ''}
+  ${others.length ? `<h2>Open coding sessions</h2>${sessionRows(others)}` : ''}`;
 }
 
 const unconfirmedDelivery = 'Delivery could not be confirmed. Check the session before sending again.';
@@ -260,6 +270,11 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
     <header class="nav-bar session-heading">
       ${backLink('/sessions', 'Back to sessions')}
       <h1 class="channel-title">${escape(title)}</h1>
+      <div class="nav-actions">
+      <form method="post" action="${path}">
+        ${csrfField(csrf)}<input type="hidden" name="favorite" value="${item.favorite ? '0' : '1'}">
+        <button type="submit" class="round glass favorite"${item.favorite ? ' aria-pressed="true"' : ' aria-pressed="false"'}>${icon('star')}<span class="visually-hidden">Favorite</span></button>
+      </form>
       <details class="session-rename"${renameError ? ' open' : ''}>
         <summary id="rename-session" class="round glass">${icon('more')}<span class="visually-hidden">Rename</span></summary>
         <form method="post" action="${path}" aria-labelledby="rename-session" class="glass">
@@ -272,6 +287,7 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
           <button type="submit" class="primary">Save nickname</button>
         </form>
       </details>
+      </div>
     </header>
     <article data-queue data-revision="${escape(revision)}" aria-label="Session conversation">${content}</article>
     <p class="error toast glass" id="queue-status" role="status" hidden></p>

@@ -65,7 +65,10 @@ export function createApp(env) {
   }
 
   const store = openStore(env.DATABASE_PATH || './data/inbox.sqlite');
-  const withNickname = item => ({ ...item, nickname: store.sessionNickname(item.id) });
+  const withNickname = item => ({ ...item, nickname: store.sessionNickname(item.id), favorite: store.sessionFavorite(item.id) });
+  // Favorites first, then sessions still working (they count as active right now), then the latest reply.
+  const activity = item => ['Busy', 'Waiting'].includes(item.state) ? Number.MAX_SAFE_INTEGER : item.reply ? item.replyAt || 0 : -1;
+  const sessionOrder = (a, b) => b.favorite - a.favorite || activity(b) - activity(a);
   for (const [name] of agents) store.register(name, null);
   const abort = new AbortController();
   const mac = (type, value) => createHmac('sha256', operator).update(type + ':' + value).digest('base64url');
@@ -197,7 +200,7 @@ export function createApp(env) {
 
     if (sessionSocket && get && path === '/sessions') {
       const { sessions } = await sessionRequest(sessionSocket, path).catch(() => ({ sessions: null }));
-      const content = sessionList(sessions?.map(withNickname) ?? null);
+      const content = sessionList(sessions?.map(withNickname).sort(sessionOrder) ?? null);
       return renderFragment(req, res, content, revision => inbox('sessions', content, revision, true));
     }
 
@@ -219,6 +222,11 @@ export function createApp(env) {
         sessionDetail(item, content, revision, csrf, randomUUID(), {
           receipt: item.conversation?.some(message => message.id === receiptId) ? undefined : receipt,
         }));
+
+      if (form.has('favorite')) {
+        store.favoriteSession(item.id, form.get('favorite') === '1');
+        return redirect(res, path);
+      }
 
       if (form.has('nickname')) {
         const nicknameDraft = form.get('nickname');

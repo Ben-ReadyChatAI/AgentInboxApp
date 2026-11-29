@@ -228,8 +228,8 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
       assert.equal(asset.headers.get('content-type'), 'image/png');
     }
     assert.deepEqual(Array.from(listing.matchAll(/href="\/sessions\/([a-z]+:\w+)"/g), match => match[1]), [
-      'opencode:test', 'codex:test', 'claude:test', 'codex:undated', 'codex:empty',
-    ]);
+      'opencode:test', 'codex:test', 'codex:undated', 'codex:empty', 'claude:test',
+    ], 'Sessions still working count as active now and sit above idle ones');
     assert.match(listing, />Last message Changed app\.css\. Guide npm test /);
     assert.match(listing, /&lt;img src=x onerror=alert\(1\)&gt;/);
     assert.doesNotMatch(listing, /<img src=x/);
@@ -240,9 +240,27 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
     assert.match(undated, /<div data-session-details>\s*<p>No summary yet\.<\/p>/);
 
     items[1].replyAt = 5000;
+    items[1].state = 'Busy';
     const refreshed = await fetch(base + '/sessions', { headers: { Cookie, 'X-Inbox-Fragment': 'queue' } });
     assert.equal(refreshed.status, 200);
     assert.equal(/href="\/sessions\/([a-z]+:\w+)"/.exec(await refreshed.text())?.[1], 'claude:test');
+
+    items[1].state = 'Idle';
+    const csrfToken = /name="csrf" value="([^"]+)"/.exec(await (await fetch(base + '/sessions/claude:test', { headers: { Cookie } })).text())[1];
+    const star = on => fetch(base + '/sessions/claude:test', {
+      method: 'POST', redirect: 'manual', headers: { Cookie, Origin: origin },
+      body: new URLSearchParams({ csrf: csrfToken, favorite: on ? '1' : '0' }),
+    });
+    assert.equal((await star(true)).status, 303);
+    const starred = await (await fetch(base + '/sessions', { headers: { Cookie } })).text();
+    assert.equal(/href="\/sessions\/([a-z]+:\w+)"/.exec(starred)?.[1], 'claude:test', 'A favorite comes first even when idle');
+    assert.match(starred, /<h2>Favorites<\/h2>/);
+    assert.match(await (await fetch(base + '/sessions/claude:test', { headers: { Cookie } })).text(), /name="favorite" value="0"/);
+    assert.equal((await fetch(base + '/sessions/claude:test', {
+      method: 'POST', redirect: 'manual', headers: { Cookie, Origin: origin }, body: new URLSearchParams({ csrf: 'bad', favorite: '1' }),
+    })).status, 403);
+    assert.equal((await star(false)).status, 303);
+    assert.doesNotMatch(await (await fetch(base + '/sessions', { headers: { Cookie } })).text(), /<h2>Favorites<\/h2>/);
 
     for (const item of items) {
       const path = '/sessions/' + item.id;
