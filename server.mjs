@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname } from 'node:path';
-import { deliverPush, deliverTelegram, subscriptionFrom } from './notifications.mjs';
+import { deliverPush, deliverTelegram, subscriptionFrom, watchSessions } from './notifications.mjs';
 import { readRelayKey, sessionPath, sessionRequest } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
 import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings } from './views.mjs';
@@ -319,6 +319,7 @@ export function createApp(env) {
     server, store,
     startNotifications() {
       if (vapid) workers.push(deliverPush(store, vapid, abort.signal));
+      if (vapid && sessionSocket) workers.push(watchSessions(store, () => sessionRequest(sessionSocket, '/sessions'), abort.signal));
       if (telegram.token) workers.push(deliverTelegram(store, telegram, origin, abort.signal));
       for (const worker of workers) worker.catch(error => {
         if (error.name !== 'AbortError') console.error('Notification worker stopped:', error.code || error.message);

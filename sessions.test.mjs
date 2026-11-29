@@ -28,7 +28,7 @@ test('Session summaries run on demand and reuse a persisted result across pollin
   const path = '/sessions/codex:summary';
   const item = {
     id: 'codex:summary', title: 'Repair checkout tests', topic: 'Find why the integration test fails intermittently.',
-    reply: 'The integration test now passes.', earlierReplies: ['The test had a race after checkout.'],
+    reply: 'The integration test now passes.', earlierReplies: ['The test had a race after checkout.'], finishedAt: 1795615260000,
   };
   const providers = { list: async () => [item], get: async () => item };
   const output = 'The session fixed a checkout race, and the integration test is now passing.';
@@ -46,7 +46,7 @@ test('Session summaries run on demand and reuse a persisted result across pollin
   };
   let host = await start();
   try {
-    await sessionRequest(socket, '/sessions');
+    assert.equal((await sessionRequest(socket, '/sessions')).sessions[0].finishedAt, item.finishedAt);
     assert.equal(prompts.length, 0);
     const first = await sessionRequest(socket, path);
     assert.equal(first.session.summaryStatus, 'preparing');
@@ -414,6 +414,9 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
     item('user', '# AGENTS.md instructions\nPrivate runtime setup'),
     item('user', 'Review test failures.\n<environment_context>Private metadata</environment_context>'),
     item('assistant', 'The tests pass.'),
+    { timestamp: '2026-11-25T14:01:00Z', type: 'event_msg', payload: { type: 'task_complete' } },
+    { timestamp: '2026-11-25T14:02:00Z', type: 'event_msg', payload: { type: 'task_started' } },
+    { timestamp: '2026-11-25T14:03:00Z', type: 'event_msg', payload: { type: 'turn_aborted' } },
     item('user', '<environment_context>Private update</environment_context>'),
   ].map(entry => JSON.stringify(entry)).join('\n'));
   const id = randomUUID();
@@ -445,6 +448,7 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
     assert.equal(session.topic, 'Review test failures.');
     assert.equal(session.reply, 'The tests pass.');
     assert.equal(session.replyAt, Date.parse('2026-11-25T14:00:00Z'));
+    assert.equal(session.finishedAt, Date.parse('2026-11-25T14:01:00Z'), 'An aborted turn is not a finished one.');
     assert.equal(session.repo, 'fixture-repo');
     assert.equal(session.startedAt, createdAt * 1000);
 
@@ -500,7 +504,9 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
     writeFileSync(join(project, sessionId + '.jsonl'), [
       { type: 'user', isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation. Summary: Reviewed the first build.' } },
       { type: 'assistant', timestamp: '2026-11-25T14:00:00.000Z', message: { content: [{ type: 'text', text: 'Visible reply' }] } },
+      { type: 'system', subtype: 'turn_duration', timestamp: '2026-11-25T14:01:00.000Z' },
       { type: 'assistant', timestamp: '2026-11-25T14:05:00.000Z', message: { content: [{ type: 'tool_use' }] } },
+      { type: 'system', subtype: 'turn_duration', isSidechain: true, timestamp: '2026-11-25T14:06:00.000Z' },
       { type: 'user', timestamp: '2026-11-25T14:10:00.000Z' },
       { type: 'last-prompt', lastPrompt: 'Review the fixture build output.' },
       { type: 'ai-title', aiTitle: 'Review fixture build' },
@@ -538,6 +544,7 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
     assert.equal(item.startedAt, 1795615200000);
     assert.equal(item.reply, 'Visible reply');
     assert.equal(item.replyAt, Date.parse('2026-11-25T14:00:00.000Z'));
+    assert.equal(item.finishedAt, Date.parse('2026-11-25T14:01:00.000Z'));
     const reply = once(lines, 'line');
     await item.deliver('A message from the phone.', randomUUID());
     const { authenticated, message } = JSON.parse((await reply)[0]);

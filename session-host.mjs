@@ -11,9 +11,9 @@ import { localSummaryModel, sessionSummaries } from './session-summaries.mjs';
 const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', agy: 'Antigravity' };
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 
-function sessionView({ id, title, project, repo, state, startedAt, reply, replyAt, deliver, method }) {
+function sessionView({ id, title, project, repo, state, startedAt, reply, replyAt, finishedAt, deliver, method }) {
   return {
-    id, title, project, repo, state, startedAt, reply, replyAt,
+    id, title, project, repo, state, startedAt, reply, replyAt, finishedAt,
     provider: labels[id.split(':')[0]], canSend: !!deliver, method,
   };
 }
