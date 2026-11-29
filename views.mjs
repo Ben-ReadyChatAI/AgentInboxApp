@@ -174,7 +174,7 @@ export function inbox(view, content, revision, showSessions = false) {
   </main>`);
 }
 
-export function settings(csrf, key) {
+export function settings(csrf, key, suggestionsOn = true) {
   return page('Settings · Agent Inbox', `<main class="detail">
     <header class="nav-bar">${backLink('/', 'Back to inbox')}<h1 class="channel-title">Settings</h1></header>
     <section class="settings" aria-labelledby="notification-heading">
@@ -184,6 +184,15 @@ export function settings(csrf, key) {
         <p id="notification-status" class="meta" role="status"></p>` :
           '<p class="meta">Push notifications are unavailable on this server address.</p>'}
       </div>
+      <h2 id="chat-heading">Chats</h2>
+      <form method="post" action="/settings" class="group" data-suggestion-setting aria-labelledby="chat-heading">
+        ${csrfField(csrf)}<div class="choice">
+          <input id="suggestions" type="checkbox" name="suggestions" value="on" switch${suggestionsOn ? ' checked' : ''}
+            aria-describedby="suggestions-help">
+          <label for="suggestions">Suggested replies</label>
+        </div>
+        <p class="meta" id="suggestions-help" role="status">Uses Claude Sonnet on your subscription to offer replies when you open a chat.</p>
+      </form>
       <div class="group install-group">${install}</div>
       <form method="post" action="/logout" aria-label="Sign out" class="group sign-out">
         ${csrfField(csrf)}<button type="submit">Sign out</button>
@@ -263,7 +272,7 @@ export function sessionReply(item) {
     </div>`;
 }
 
-export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft } = {}) {
+export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft, suggestions = '' } = {}) {
   const title = item.nickname || item.title;
   const path = `/sessions/${escape(item.id)}`;
   return page(title + ' · Agent Inbox', `<main class="detail">
@@ -293,6 +302,7 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
     <p class="error toast glass" id="queue-status" role="status" hidden></p>
     ${receipt ? `<p class="meta compose" role="status">${receipt === 'accepted' ? 'Submitted to the session.' : unconfirmedDelivery}</p>` : ''}
     ${error ? `<p class="error compose" id="session-error" role="alert">${escape(error)}</p>` : ''}
+    ${item.canSend ? suggestions : ''}
     ${item.canSend ? `<form class="compose glass" data-session-compose method="post" action="${path}">
       ${csrfField(csrf)}<input type="hidden" name="id" value="${escape(id)}">
       <label for="session-message" class="visually-hidden">Message this session</label>
@@ -304,6 +314,14 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
       '<p class="meta compose">Reply through <a href="https://antigravity.google.com/">Antigravity Remote Control</a>.</p>' :
       '<p class="meta compose">This session is read only until its connection supports replies.</p>'}
   </main>`);
+}
+
+// Tappable replies above the compose bar. An empty row stays in the page so polled refreshes can fill it.
+export function suggestionChips(result) {
+  const replies = Array.isArray(result?.suggestions) ? result.suggestions.filter(text => typeof text === 'string').slice(0, 3) : [];
+  const chips = replies.length ? replies.map(text => `<button type="button" class="suggestion">${escape(text)}</button>`).join('') :
+    result?.status === 'preparing' ? '<p class="meta">Thinking of replies…</p>' : '';
+  return `<div class="suggestions" data-suggestions role="group" aria-label="Suggested replies">${chips}</div>`;
 }
 
 // Written questions that mention the marker get a checkbox that adds the prefix for the operator.
@@ -387,13 +405,14 @@ export function channelFragment(name, { messages, older }) {
   </ol>` : '<p class="empty">No messages yet.</p>'}`;
 }
 
-export function channelDetail(name, content, revision, csrf, messageId, { before, error, draft } = {}) {
+export function channelDetail(name, content, revision, csrf, messageId, { before, error, draft, suggestions = '' } = {}) {
   return page(name + ' · Agent Inbox', `<main class="detail">
     <header class="nav-bar">${backLink('/channels', 'Back to channels')}<h1 class="channel-title">${escape(name)}</h1></header>
     ${before ? `<p class="older"><a href="/channels/${escape(name)}">Latest messages</a></p>` : ''}
     <section class="chat-scroll" tabindex="0" aria-label="Conversation"
       ${before ? '' : `data-queue data-chat data-revision="${escape(revision)}"`}>${content}</section>
     <p class="error toast glass" id="queue-status" role="status" hidden></p>
+    ${before ? '' : suggestions}
     ${before ? '' : `<form class="compose glass" method="post" action="/channels/${escape(name)}" id="latest">
       ${csrfField(csrf)}<input type="hidden" name="id" value="${messageId}">
       <label for="message" class="visually-hidden">Message ${escape(name)}</label>
