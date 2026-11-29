@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { createApp } from './server.mjs';
 import { deliverPush, telegramReply } from './notifications.mjs';
-import { openStore } from './store.mjs';
+import { dismissal, openStore } from './store.mjs';
 
 const run = promisify(execFile);
 const operator = 'a'.repeat(64);
@@ -117,6 +117,79 @@ test('two CLI agents get their own replies, ownership survives restart, retries 
   }
 });
 
+test('dismissing answers a stale question with a best-judgement instruction the agent can detect', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-dismiss-'));
+  const origin = 'https://inbox.example.test';
+  const app = createApp({
+    INBOX_ORIGIN: origin, OPERATOR_KEY: operator, AGENT_KEYS: JSON.stringify({ writer }), DATABASE_PATH: join(dir, 'test.sqlite'),
+  });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const url = 'http://127.0.0.1:' + app.server.address().port;
+  try {
+    const api = (path, body) => fetch(url + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { Authorization: 'Bearer ' + writer, 'Content-Type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    const stale = input('Apply to the <old> job?', { choices: ['Apply', 'Skip'] });
+    const written = input('What should the cover letter say?');
+    const answered = input('Which logs?');
+    for (const item of [stale, written, answered]) assert.equal((await api('/api/questions', item)).status, 201);
+    const login = await fetch(url + '/login', {
+      method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams({ key: operator }),
+    });
+    const cookie = login.headers.get('set-cookie').split(';')[0];
+    const listing = await (await fetch(url + '/', { headers: { Cookie: cookie } })).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(listing)?.[1];
+    assert.match(listing, new RegExp(`<form class="dismiss" method="post" action="/questions/${stale.id}">`));
+    assert.match(await (await fetch(url + '/questions/' + written.id, { headers: { Cookie: cookie } })).text(), /name="dismiss"/);
+    const post = (item, fields, headers = {}) => fetch(url + '/questions/' + item.id, {
+      method: 'POST', redirect: 'manual', headers: { Cookie: cookie, Origin: origin, ...headers }, body: new URLSearchParams(fields),
+    });
+
+    assert.equal((await post(stale, { csrf: 'invalid-token', dismiss: '1' })).status, 403);
+    assert.equal((await post(stale, { csrf, dismiss: '1' }, { Cookie: '' })).status, 401);
+    assert.equal(app.store.read(stale.id).status, 'pending');
+    for (const item of [stale, written]) {
+      const response = await post(item, { csrf, dismiss: '1' });
+      assert.equal(response.status, 303);
+      assert.equal(response.headers.get('location'), '/');
+    }
+    const seen = await (await api('/api/questions/' + stale.id)).json();
+    assert.deepEqual([seen.status, seen.answered_via, seen.answer], ['answered', 'dismissed', dismissal]);
+    assert.equal(app.store.read(written.id).answered_via, 'dismissed');
+
+    const pending = await (await fetch(url + '/', { headers: { Cookie: cookie } })).text();
+    assert.doesNotMatch(pending, /old&gt; job/);
+    assert.doesNotMatch(pending, /cover letter/);
+    assert.match(pending, /Which logs\?/);
+    const later = await post(stale, { csrf, answer: 'Apply' });
+    assert.equal(later.status, 409);
+    assert.match(await later.text(), /This question already has an answer/);
+    const reply = {
+      chat: { id: -55 }, from: { id: 10 }, text: 'Write it formally.',
+      reply_to_message: { from: { id: 99 }, text: '#inbox_' + written.id + '\nwriter' },
+    };
+    assert.equal(telegramReply(app.store, reply, { chatId: '-55', userId: '10' }, 99), 'This question already has an answer.');
+    assert.equal(app.store.read(written.id).answer, dismissal);
+
+    app.store.answer(answered.id, 'The router logs.', 'web');
+    assert.equal((await post(answered, { csrf, dismiss: '1' })).status, 409);
+    assert.equal(app.store.read(answered.id).answer, 'The router logs.');
+    assert.throws(() => app.store.dismiss(randomUUID()), { status: 404 });
+
+    const history = await (await fetch(url + '/?view=answered', { headers: { Cookie: cookie } })).text();
+    assert.equal(history.match(/ · Dismissed<\/span>/g).length, 2);
+    assert.doesNotMatch(history, /name="dismiss"/);
+    const detail = await (await fetch(url + '/questions/' + stale.id, { headers: { Cookie: cookie } })).text();
+    assert.match(detail, /<h2>Dismissed<\/h2>/);
+    assert.doesNotMatch(detail, /name="dismiss"/);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('push jobs route to the exact question or agent channel without message text', async () => {
   const store = openStore(':memory:');
   const controller = new AbortController();
@@ -128,6 +201,9 @@ test('push jobs route to the exact question or agent channel without message tex
     store.create('writer', first);
     store.create('writer', canceled);
     store.answer(canceled.id, 'Done', 'web');
+    const dropped = input('No longer needed');
+    store.create('writer', dropped);
+    store.dismiss(dropped.id);
     store.message('writer', { id: randomUUID(), text: 'Sensitive message' }, 'agent');
     store.message('writer', { id: randomUUID(), text: 'Operator reply' }, 'operator');
     assert.equal(store.deliveries().length, 2);

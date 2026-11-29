@@ -7,6 +7,10 @@ const date = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 
 const when = value => `<time datetime="${value}">${date.format(new Date(value))} UTC</time>`;
 const relativeTime = new Intl.RelativeTimeFormat('en', { style: 'short' });
 const csrfField = value => `<input type="hidden" name="csrf" value="${value}">`;
+// A separate form, so the answer field's required attribute cannot block it.
+const dismissForm = (item, csrf, attributes = '') => `<form class="dismiss" method="post" action="/questions/${item.id}">
+  ${csrfField(csrf)}<button type="submit" name="dismiss" value="1"${attributes}>Dismiss</button>
+</form>`;
 const markdown = new MarkdownIt({ html: false, breaks: true });
 // Replies should never trigger an image request just by being opened.
 markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content || 'Image');
@@ -77,14 +81,14 @@ export function login(next, error = '') {
   </main>`);
 }
 
-export function queueFragment(view, items) {
+export function queueFragment(view, items, csrf) {
   const pending = view === 'pending';
   return `<h2>${pending ? 'Waiting for your answer' : 'Recent answers'}${items.length ? ` <span class="count">${items.length}</span>` : ''}</h2>
   ${items.length ? `<ul class="queue">
     ${items.map(item => `<li><a href="/questions/${item.id}">
-      <span class="row-question">${escape(item.question)}</span>
-      <span class="meta"><strong>${escape(item.agent)}</strong> · ${escape(item.run_id)} · ${when(item.answered_at || item.created_at)}</span>
-    </a></li>`).join('')}
+      <span class="row-question" id="question-${item.id}">${escape(item.question)}</span>
+      <span class="meta"><strong>${escape(item.agent)}</strong> · ${escape(item.run_id)} · ${when(item.answered_at || item.created_at)}${item.answered_via === 'dismissed' ? ' · Dismissed' : ''}</span>
+    </a>${pending ? dismissForm(item, csrf, ` aria-describedby="question-${item.id}"`) : ''}</li>`).join('')}
   </ul>` : `<p class="empty">${pending ? 'There are no pending questions.' : 'There are no answered questions yet.'}</p>`}`;
 }
 
@@ -228,7 +232,7 @@ export function questionDetail(item, csrf, error = '', draft = '') {
       <p class="channel-link"><a href="/channels/${escape(item.agent)}">Open ${escape(item.agent)} channel</a></p>
       ${error ? `<p class="error" id="answer-error" role="alert">${escape(error)}</p>` : ''}
       ${answered ? `<section class="answer">
-        <h2>Answer saved</h2>
+        <h2>${item.answered_via === 'dismissed' ? 'Dismissed' : 'Answer saved'}</h2>
         <p class="reply">${escape(item.answer)}</p>
         <p class="meta">${when(item.answered_at)} · ${item.answered_via === 'telegram' ? 'Telegram' : 'Web'}</p>
       </section>` : `<form method="post" action="/questions/${item.id}">
@@ -243,7 +247,8 @@ export function questionDetail(item, csrf, error = '', draft = '') {
           <textarea id="answer" name="answer" rows="4" required maxlength="2000"${invalid}
             ${invalid ? 'autofocus' : ''}>${escape(draft || '')}</textarea>`}
         <button type="submit" class="primary">Send answer</button>
-      </form>`}
+      </form>
+      ${dismissForm(item, csrf)}`}
     </article>
   </main>`);
 }

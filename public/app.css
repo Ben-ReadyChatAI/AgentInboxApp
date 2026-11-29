@@ -164,3 +164,17 @@ input[type="radio"] { accent-color: var(--accent); inline-size: 1.15rem; block-s
 [data-session-compose] :is(label, p) { grid-column: 1 / -1; }
 [data-session-compose] textarea { margin: 0; }
 [data-session-compose] button { align-self: end; }
+.dismiss { margin-block-start: .75rem; }
+.queue li:has(> .dismiss) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  touch-action: pan-y pinch-zoom;
+  transition: transform .2s ease-out;
+}
+.queue .dismiss { margin: 0; padding-inline-end: 1rem; }
+.queue .is-dragging { transition: none; }
+.queue .is-dismissing a { opacity: .5; }
+@media (prefers-reduced-motion: reduce) {
+  .queue li:has(> .dismiss) { transition: none; }
+}

@@ -7,6 +7,8 @@ export const questionPath = new RegExp('^/questions/(' + idPattern + ')$');
 export const namePattern = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}';
 export const channelPath = new RegExp('^/channels/(' + namePattern + ')$');
 export const sessionNicknameLimit = 80;
+// An instruction to the agent, never text to quote as the operator's words.
+export const dismissal = 'The operator is busy and did not answer. Use your best judgement. This is an instruction, not answer text: do not quote it.';
 const requestId = new RegExp(`^${idPattern}$`);
 
 export function fail(status, message) {
@@ -186,7 +188,15 @@ export function openStore(path) {
       }
       return question(read.get(id));
     },
-    unsent: () => unsent.all().map(question),
+    // A dismissal answers any question, including choice questions, with a fixed best-judgement reply.
+    dismiss(id) {
+      if (!read.get(id)) fail(404, 'Question not found.');
+      if (!finish.run(dismissal, new Date().toISOString(), 'dismissed', id).changes) {
+        fail(409, 'This question already has an answer.');
+      }
+      return question(read.get(id));
+    },
+    unsent:() => unsent.all().map(question),
     markSent: id => markSent.run(new Date().toISOString(), id),
     subscribe: value => subscribe.run(value.endpoint, JSON.stringify(value)),
     unsubscribe: endpoint => unsubscribe.run(endpoint),

@@ -38,7 +38,9 @@ if (queue) {
   const showLatest = reply => { reply.scrollTop = latestMessage(reply)?.offsetTop ?? 0; };
   if (chat) queue.scrollTop = queue.scrollHeight;
   if (replyScroll()) showLatest(replyScroll());
+  let swipe;
   const holdingFocus = () => {
+    if (swipe) return true;
     const focused = document.activeElement;
     const reply = replyScroll();
     return reply ? reply.contains(focused) && reply !== focused : queue.contains(focused) && queue !== focused;
@@ -76,6 +78,7 @@ if (queue) {
             else {
               const pinned = chat && queue.scrollHeight - queue.scrollTop - queue.clientHeight < 40;
               queue.replaceChildren(...next.body.childNodes);
+              markDismissals();
               if (pinned) queue.scrollTop = queue.scrollHeight;
             }
             queue.dataset.revision = response.headers.get('ETag');
@@ -90,6 +93,100 @@ if (queue) {
     setTimeout(refresh, 5000);
   }
   setTimeout(refresh, 5000);
+
+  // Swiping a pending row left dismisses it after an undo window. Keyed by form action so the
+  // state survives the polled refresh replacing the rows. A null timer means the POST was sent.
+  const dismissals = new Map();
+  const rowFor = action => queue.querySelector(`.dismiss[action="${action}"]`)?.parentElement;
+  let swiped = false;
+  function markDismissals() {
+    for (const [action, timer] of dismissals) {
+      const row = rowFor(action);
+      if (!row) continue;
+      row.hidden = timer === null;
+      row.classList.toggle('is-dismissing', !!timer);
+      row.querySelector('.dismiss button').textContent = timer ? 'Undo' : 'Dismiss';
+    }
+  }
+  async function sendDismissal(action, keepalive = false) {
+    const form = rowFor(action)?.querySelector('.dismiss');
+    dismissals.set(action, null);
+    markDismissals();
+    if (!form) return;
+    const body = new URLSearchParams(new FormData(form));
+    body.set('dismiss', '1');
+    try {
+      const response = await fetch(action, { method: 'POST', body, keepalive });
+      if (!response.ok) throw new Error(response.status);
+    } catch {
+      dismissals.delete(action);
+      const row = rowFor(action);
+      if (row) row.hidden = false;
+      status.hidden = false;
+      status.textContent = 'The question could not be dismissed. Try again.';
+    }
+  }
+  function restore(action) {
+    clearTimeout(dismissals.get(action));
+    dismissals.delete(action);
+    const row = rowFor(action);
+    row?.classList.remove('is-dismissing');
+    if (row) row.querySelector('.dismiss button').textContent = 'Dismiss';
+  }
+  queue.addEventListener('pointerdown', event => {
+    swiped = false;
+    const row = event.pointerType === 'touch' && !swipe && event.target.closest('.queue li');
+    const action = row?.querySelector(':scope > .dismiss')?.getAttribute('action');
+    if (action && !dismissals.has(action)) swipe = { row, action, id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 };
+  });
+  queue.addEventListener('pointermove', event => {
+    if (event.pointerId !== swipe?.id) return;
+    const dx = Math.min(0, event.clientX - swipe.x);
+    const dy = Math.abs(event.clientY - swipe.y);
+    if (!swipe.active) {
+      // Leave vertical and diagonal movement to the browser.
+      if (dy > 10) swipe = undefined;
+      if (!swipe || -dx < 12 || -dx < dy * 2) return;
+      swipe.active = true;
+      swipe.row.classList.add('is-dragging');
+    }
+    swipe.dx = dx;
+    swipe.row.style.transform = `translateX(${dx}px)`;
+  });
+  const endSwipe = event => {
+    if (event.pointerId !== swipe?.id) return;
+    const { row, action, active, dx } = swipe;
+    swipe = undefined;
+    if (!active) return;
+    swiped = true;
+    row.classList.remove('is-dragging');
+    row.style.transform = '';
+    if (event.type === 'pointerup' && -dx > row.offsetWidth * 0.35) {
+      dismissals.set(action, setTimeout(() => sendDismissal(action), 4000));
+      markDismissals();
+    }
+  };
+  queue.addEventListener('pointerup', endSwipe);
+  queue.addEventListener('pointercancel', endSwipe);
+  queue.addEventListener('click', event => {
+    // Some browsers fire a click at the end of a swipe; it must not open the question.
+    if (swiped) return event.preventDefault();
+    const action = event.target.closest('.dismiss')?.getAttribute('action');
+    if (!dismissals.get(action)) return;
+    event.preventDefault();
+    restore(action);
+    // A focused button inside the list would pause the polled refresh.
+    event.target.closest('button')?.blur();
+  });
+  // Leaving the page sends any dismissal still waiting out its undo window.
+  window.addEventListener('pagehide', () => {
+    for (const [action, timer] of dismissals) {
+      if (timer) {
+        clearTimeout(timer);
+        sendDismissal(action, true);
+      }
+    }
+  });
 }
 
 const sessionCompose = document.querySelector('[data-session-compose]');

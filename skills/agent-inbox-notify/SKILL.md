@@ -35,4 +35,6 @@ Keep the UUID in the run's notes before sending. If a request times out, reuse t
 
 Run `agent-inbox answer "$question_id"` to check the exact question. A `pending` response means the operator has yet to answer. To stay available for an expected answer, use `agent-inbox wait "$question_id"` within the run's time limit. Save the UUID so you can check it again after a pause.
 
+If the response has `"answered_via":"dismissed"`, the operator was busy and closed the question without answering. Its `answer` is a fixed instruction, not the operator's words. Decide or write the answer yourself with your best judgement, and never pass the dismiss text along as content, for example in an application, a reply, or a document. Don't ask the same question again unless the user asks you to.
+
 For ordinary channel replies, use `agent-inbox read "$cursor"`. Start at cursor `0` when no cursor is saved. Keep the returned cursor with the channel. A chat reply can guide the task within the permissions already granted.

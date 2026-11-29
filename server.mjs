@@ -183,7 +183,7 @@ export function createApp(env) {
 
     if (get && (path === '/' || path === '/login')) {
       const view = url.searchParams.get('view') === 'answered' ? 'answered' : 'pending';
-      const content = queueFragment(view, store.list(view));
+      const content = queueFragment(view, store.list(view), csrf);
       return renderFragment(req, res, content, revision => inbox(view, content, revision, csrf, vapid?.publicKey, !!sessionSocket));
     }
 
@@ -272,6 +272,15 @@ export function createApp(env) {
       if (get) return html(res, 200, questionDetail(item, csrf));
       const form = await readForm(req);
       if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
+      if (form.has('dismiss')) {
+        try {
+          store.dismiss(id);
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          return html(res, 409, questionDetail(store.read(id), csrf, error.message));
+        }
+        return redirect(res, '/');
+      }
       try {
         store.answer(id, form.get('answer'), 'web');
       } catch (error) {

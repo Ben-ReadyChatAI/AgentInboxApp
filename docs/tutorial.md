@@ -46,6 +46,8 @@ export AGENT_INBOX_AGENT=demo-agent
 2. Open the question from the phone notification or from **Pending** in the inbox. Choose an answer and tap **Send answer**.
 3. Run `./agent.mjs answer QUESTION_ID` with the ID you copied. The response contains `"status":"answered"` and your chosen answer. Use `wait QUESTION_ID` when you want the CLI to wait for you.
 
+To clear a question you no longer care about, tap **Dismiss** on it, or swipe it left in **Pending** on your phone and let the four-second **Undo** run out. The agent then gets `"answered_via":"dismissed"` and proceeds on its own judgement. Its `answer` is an instruction to the agent, never text to quote.
+
 ![An Agent Inbox question displays two choices and a Send answer button on a phone](images/phone-question.png)
 
 For a normal conversation, send an update with `./agent.mjs send "The staging preview is ready."` and open **Channels → demo-agent**. Reply from the inbox, then run `./agent.mjs read` to retrieve the reply.
