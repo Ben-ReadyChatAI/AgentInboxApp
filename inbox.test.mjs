@@ -346,7 +346,7 @@ test('a reuse checkbox, ticked by default, adds the prefix to written answers wh
     };
     const first = 'Where are you based?\n\nReply for this application. Start with “Reuse:” to also save this answer for the same question on other applications.';
     const second = 'Notice period?\n\nReply with rough notes and JobMatchAI will write the answer. Exact: keeps your wording. Reuse: remembers it for this question across jobs.';
-    const checkbox = /<input id="reuse" type="checkbox" name="reuse"( checked)?>/;
+    const checkbox = /<input id="reuse" type="checkbox" name="reuse" switch( checked)?>/;
 
     const ticked = ask(first);
     const page = await detail(ticked);

@@ -1,3 +1,6 @@
+// iOS Safari only shows :active press states on pages that listen for touches.
+document.addEventListener('touchstart', () => {}, { passive: true });
+
 const installButton = document.querySelector('#install-app');
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 if (standalone) document.querySelector('#install-help')?.setAttribute('hidden', '');
@@ -73,8 +76,11 @@ if (queue) {
         headers: { 'X-Inbox-Fragment': 'queue', 'If-None-Match': preload?.revision ?? '' },
         signal: AbortSignal.timeout?.(4500),
       });
-      if (response.status === 200) preload = { html: await response.text(), revision: response.headers.get('ETag') };
-      else if (response.status !== 304) preload = undefined;
+      if (response.status === 200) {
+        preload = { html: await response.text(), revision: response.headers.get('ETag') };
+        // Fetch the provider logos now, so the instant switch does not show them popping in.
+        for (const [, src] of preload.html.matchAll(/src="(\/icons\/session-[a-z]+\.png)"/g)) new Image().src = src;
+      } else if (response.status !== 304) preload = undefined;
     } catch { preload = undefined; }
   }
   let timer;
@@ -163,7 +169,7 @@ if (queue) {
   }
   queue.addEventListener('pointerdown', event => {
     swiped = false;
-    const row = event.pointerType === 'touch' && !swipe && event.target.closest('.queue li');
+    const row = event.pointerType === 'touch' && !swipe ? event.target.closest('.queue li') : null;
     const action = row?.querySelector(':scope > .dismiss')?.getAttribute('action');
     if (action && !dismissals.has(action)) swipe = { row, action, id: event.pointerId, x: event.clientX, y: event.clientY, dx: 0 };
   });
@@ -221,17 +227,24 @@ if (queue) {
     if (!preload || location.pathname === '/sessions' || holdingFocus() ||
         event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    try {
-      sendWaiting(false);
-      queue.replaceChildren(...new DOMParser().parseFromString(preload.html, 'text/html').body.childNodes);
-      queue.dataset.revision = preload.revision;
+    const { html, revision } = preload;
+    function show() {
+      queue.replaceChildren(...new DOMParser().parseFromString(html, 'text/html').body.childNodes);
+      queue.dataset.revision = revision;
       queue.setAttribute('aria-label', 'Session list');
       sessionsTab.parentElement.querySelector('[aria-current]')?.removeAttribute('aria-current');
       sessionsTab.setAttribute('aria-current', 'page');
-      history.pushState(null, '', '/sessions');
       // Focus the section, not its heading: focus inside the list pauses the polled refresh.
       queue.tabIndex = -1;
-      queue.focus();
+      queue.focus({ preventScroll: true });
+      scrollTo(0, 0);
+    }
+    try {
+      sendWaiting(false);
+      history.pushState(null, '', '/sessions');
+      // Cross-fade the list while the tab selection glides across, as a full page change would.
+      if (document.startViewTransition) document.startViewTransition(show).updateCallbackDone.catch(() => location.assign('/sessions'));
+      else show();
     } catch {
       location.assign('/sessions');
     }

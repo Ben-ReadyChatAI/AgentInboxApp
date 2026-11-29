@@ -16,6 +16,7 @@ const sessionAge = 30 * 24 * 3600;
 const publicFiles = new Map(Object.entries({
   '/app.css': 'text/css; charset=utf-8',
   '/app.js': 'text/javascript; charset=utf-8',
+  '/transitions.js': 'text/javascript; charset=utf-8',
   '/sw.js': 'text/javascript; charset=utf-8',
   '/manifest.webmanifest': 'application/manifest+json',
   '/icons/inbox-180.png': 'image/png',

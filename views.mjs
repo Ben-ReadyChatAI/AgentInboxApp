@@ -39,21 +39,36 @@ function age(stamp) {
   return `<time datetime="${time.toISOString()}" title="${date.format(time)} UTC">${label}</time>`;
 }
 
+// Line icons drawn on a 24-unit grid, in the spirit of SF Symbols. Presentation attributes pass the CSP.
+const icons = {
+  pending: '<path d="M4 13.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4.5M4 13.5 6.2 6.3A2 2 0 0 1 8.1 5h7.8a2 2 0 0 1 1.9 1.3l2.2 7.2h-4.2a1 1 0 0 0-.9.6l-.6 1.3a1 1 0 0 1-.9.6h-2.8a1 1 0 0 1-.9-.6l-.6-1.3a1 1 0 0 0-.9-.6Z"/>',
+  channels: '<path d="M14.5 9.5h3A2.5 2.5 0 0 1 20 12v3.5a2.5 2.5 0 0 1-2.5 2.5H17v2l-2.6-2h-2.9A2.5 2.5 0 0 1 9 15.5v-.3"/><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h6A2.5 2.5 0 0 1 15 6.5v4a2.5 2.5 0 0 1-2.5 2.5H9.6L7 15v-2h-.5A2.5 2.5 0 0 1 4 10.5Z"/>',
+  answered: '<circle cx="12" cy="12" r="8.25"/><path d="m8.5 12.3 2.4 2.4 4.6-5"/>',
+  sessions: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m7.5 9.5 2.5 2.5-2.5 2.5m5 0h4"/>',
+  back: '<path d="M14.5 5.5 8 12l6.5 6.5"/>',
+};
+const icon = (name, className = 'icon') => `<svg class="${className}" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const emptyState = (name, text) => `<div class="empty-state">${icon(name, 'empty-icon')}<p class="empty">${text}</p></div>`;
+const backLink = (href, label) => `<a href="${href}" class="back glass">${icon('back')}<span class="visually-hidden">${label}</span></a>`;
+
 export function page(title, content) {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f5f6f8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#000000">
   <title>${escape(title)}</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/icons/inbox-180.png">
   <link rel="icon" href="/icons/inbox-192.png">
   <link rel="stylesheet" href="/app.css">
+  <script src="/transitions.js"></script>
   <script defer src="/app.js"></script>
 </head>
-<body>${content}</body>
+<body><div class="scroll-edge" aria-hidden="true"></div>${content}</body>
 </html>`;
 }
 
@@ -61,13 +76,16 @@ const install = `<div class="install">
   <button type="button" id="install-app" hidden>Install app</button>
   <details id="install-help">
     <summary>Install on your phone</summary>
-    <p><strong>iPhone</strong> In Safari, use Share → Add to Home Screen. If offered, turn on Open as Web App, then open Agent Inbox from its icon.</p>
-    <p><strong>Android</strong> In Chrome, open the menu and choose Install app or Add to Home screen.</p>
+    <div class="install-steps">
+      <p><strong>iPhone</strong> In Safari, use Share → Add to Home Screen. If offered, turn on Open as Web App, then open Agent Inbox from its icon.</p>
+      <p><strong>Android</strong> In Chrome, open the menu and choose Install app or Add to Home screen.</p>
+    </div>
   </details>
 </div>`;
 
 export function login(next, error = '') {
   return page('Sign in · Agent Inbox', `<main class="sign-in">
+    <img class="app-icon" src="/icons/inbox-180.png" alt="" width="80" height="80">
     <h1>Agent Inbox</h1>
     <form method="post" action="/login">
       <input type="hidden" name="next" value="${escape(next)}">
@@ -89,34 +107,37 @@ export function queueFragment(view, items, csrf) {
       <span class="row-question" id="question-${item.id}">${escape(item.question)}</span>
       <span class="meta"><strong>${escape(item.agent)}</strong> · ${escape(item.run_id)} · ${when(item.answered_at || item.created_at)}${item.answered_via === 'dismissed' ? ' · Dismissed' : ''}</span>
     </a>${pending ? dismissForm(item, csrf, ` aria-describedby="question-${item.id}"`) : ''}</li>`).join('')}
-  </ul>` : `<p class="empty">${pending ? 'There are no pending questions.' : 'There are no answered questions yet.'}</p>`}`;
+  </ul>` : pending ? emptyState('pending', 'There are no pending questions.') : emptyState('answered', 'There are no answered questions yet.')}`;
 }
 
 export function inbox(view, content, revision, csrf, key, showSessions = false) {
   const current = tab => tab === view ? ' aria-current="page"' : '';
-  return page('Agent Inbox', `<main>
-    <header class="top">
+  const tab = (href, name, label) => `<a href="${href}"${current(name)}>${icon(name)}<span>${label}</span></a>`;
+  return page('Agent Inbox', `<main class="tab-page">
+    <header class="masthead">
       <h1>Agent Inbox</h1>
-      <form method="post" action="/logout" aria-label="Sign out">
-        ${csrfField(csrf)}<button type="submit">Sign out</button>
-      </form>
     </header>
-    <nav aria-label="Inbox" class="tabs${showSessions ? ' tabs-sessions' : ''}">
-      <a href="/"${current('pending')}>Pending</a>
-      <a href="/channels"${current('channels')}>Channels</a>
-      <a href="/?view=answered"${current('answered')}>Answered</a>
-      ${showSessions ? `<a href="/sessions"${current('sessions')}>Sessions</a>` : ''}
+    <nav aria-label="Inbox" class="tabs glass">
+      ${tab('/', 'pending', 'Pending')}
+      ${tab('/channels', 'channels', 'Channels')}
+      ${tab('/?view=answered', 'answered', 'Answered')}
+      ${showSessions ? tab('/sessions', 'sessions', 'Sessions') : ''}
     </nav>
     <section data-queue data-revision="${escape(revision)}" aria-label="${view === 'sessions' ? 'Session list' : view === 'channels' ? 'Channel list' : 'Question list'}">
       ${content}
     </section>
-    <p class="error" id="queue-status" role="status" hidden></p>
+    <p class="error toast glass" id="queue-status" role="status" hidden></p>
     <section class="settings" aria-labelledby="notification-heading">
       <h2 id="notification-heading">Notifications</h2>
-      ${key ? `<button type="button" id="notifications" data-key="${escape(key)}" data-csrf="${csrf}" hidden>Enable notifications</button>
-      <p id="notification-status" class="meta" role="status"></p>` :
-        '<p class="meta">Push notifications are unavailable on this server address.</p>'}
-      ${install}
+      <div class="group">
+        ${key ? `<button type="button" id="notifications" data-key="${escape(key)}" data-csrf="${csrf}" hidden>Enable notifications</button>
+        <p id="notification-status" class="meta" role="status"></p>` :
+          '<p class="meta">Push notifications are unavailable on this server address.</p>'}
+        ${install}
+      </div>
+      <form method="post" action="/logout" aria-label="Sign out" class="group sign-out">
+        ${csrfField(csrf)}<button type="submit">Sign out</button>
+      </form>
     </section>
   </main>`);
 }
@@ -132,7 +153,7 @@ function sessionIndicator(state) {
 
 export function sessionList(sessions) {
   return `<h2>Open coding sessions</h2>
-  ${sessions === null ? '<p class="empty">The session connection is unavailable. The list will retry.</p>' :
+  ${sessions === null ? emptyState('sessions', 'The session connection is unavailable. The list will retry.') :
     sessions.length ? `<ul class="queue">
     ${sessions.map(item => {
       const location = item.repo || item.project;
@@ -145,7 +166,7 @@ export function sessionList(sessions) {
       <span class="meta preview">${escape(replyPreview(item.reply || '') || 'No visible reply yet')}</span>
     </a></li>`;
     }).join('')}
-  </ul>` : '<p class="empty">Open Codex, Claude Code, OpenCode, or Antigravity on your computer to see a session here.</p>'}`;
+  </ul>` : emptyState('sessions', 'Open Codex, Claude Code, OpenCode, or Antigravity on your computer to see a session here.')}`;
 }
 
 const unconfirmedDelivery = 'Delivery could not be confirmed. Check the session before sending again.';
@@ -187,12 +208,12 @@ export function sessionReply(item) {
 export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft } = {}) {
   const title = item.nickname || item.title;
   const path = `/sessions/${escape(item.id)}`;
-  return page(title + ' · Agent Inbox', `<main>
-    <header class="session-heading">
-      <a href="/sessions" class="back">Back to sessions</a>
+  return page(title + ' · Agent Inbox', `<main class="detail">
+    <header class="nav-bar session-heading">
+      ${backLink('/sessions', 'Back to sessions')}
       <details class="session-rename"${renameError ? ' open' : ''}>
-        <summary id="rename-session">Rename</summary>
-        <form method="post" action="${path}" aria-labelledby="rename-session">
+        <summary id="rename-session" class="glass">Rename</summary>
+        <form method="post" action="${path}" aria-labelledby="rename-session" class="glass">
           ${csrfField(csrf)}<label for="session-nickname">Session nickname</label>
           <input type="text" id="session-nickname" name="nickname" maxlength="${sessionNicknameLimit}"
             enterkeyhint="done" value="${escape(nicknameDraft ?? item.nickname ?? '')}"
@@ -205,14 +226,14 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
     </header>
     <h1 class="channel-title">${escape(title)}</h1>
     <article data-queue data-revision="${escape(revision)}" aria-label="Session conversation">${content}</article>
-    <p class="error" id="queue-status" role="status" hidden></p>
+    <p class="error toast glass" id="queue-status" role="status" hidden></p>
     ${receipt ? `<p class="meta compose" role="status">${receipt === 'accepted' ? 'Submitted to the session.' : unconfirmedDelivery}</p>` : ''}
     ${error ? `<p class="error compose" id="session-error" role="alert">${escape(error)}</p>` : ''}
-    ${item.canSend ? `<form class="compose" data-session-compose method="post" action="${path}">
+    ${item.canSend ? `<form class="compose glass" data-session-compose method="post" action="${path}">
       ${csrfField(csrf)}<input type="hidden" name="id" value="${escape(id)}">
-      <label for="session-message">Message this session</label>
+      <label for="session-message" class="visually-hidden">Message this session</label>
       ${item.method === 'peer' ? '<p class="meta">Claude Code may hold messages for approval.</p>' : ''}
-      <textarea id="session-message" name="text" rows="2" required maxlength="4000"
+      <textarea id="session-message" name="text" rows="1" required maxlength="4000" placeholder="Message this session"
         ${error ? 'aria-describedby="session-error"' : ''}>${escape(draft || '')}</textarea>
       <button type="submit" class="primary">Send</button>
     </form>` : item.provider === 'Antigravity' ?
@@ -229,9 +250,9 @@ export function questionDetail(item, csrf, error = '', draft = '', reuse = true)
   const answered = item.status === 'answered';
   const reusable = offersReuse(item);
   const invalid = error && !answered ? ' aria-invalid="true" aria-describedby="answer-error"' : '';
-  return page('Question · Agent Inbox', `<main>
-    <a href="${answered ? '/?view=answered' : '/'}" class="back">Back to inbox</a>
-    <article>
+  return page('Question · Agent Inbox', `<main class="detail">
+    <header class="nav-bar">${backLink(answered ? '/?view=answered' : '/', 'Back to inbox')}</header>
+    <article class="question-page">
       <p class="meta"><strong>${escape(item.agent)}</strong> · ${escape(item.run_id)} · ${when(item.created_at)}</p>
       <h1 class="question">${escape(item.question)}</h1>
       <p class="channel-link"><a href="/channels/${escape(item.agent)}">Open ${escape(item.agent)} channel</a></p>
@@ -240,7 +261,7 @@ export function questionDetail(item, csrf, error = '', draft = '', reuse = true)
         <h2>${item.answered_via === 'dismissed' ? 'Dismissed' : 'Answer saved'}</h2>
         <p class="reply">${escape(item.answer)}</p>
         <p class="meta">${when(item.answered_at)} · ${item.answered_via === 'telegram' ? 'Telegram' : 'Web'}</p>
-      </section>` : `<form method="post" action="/questions/${item.id}">
+      </section>` : `<form class="answer-form" method="post" action="/questions/${item.id}">
         ${csrfField(csrf)}
         ${item.choices.length ? `<fieldset><legend>Choose an answer</legend>
           ${item.choices.map((choice, i) => `<div class="choice">
@@ -252,7 +273,7 @@ export function questionDetail(item, csrf, error = '', draft = '', reuse = true)
           <textarea id="answer" name="answer" rows="4" required maxlength="${2000 - (reusable ? reusePrefix.length : 0)}"${invalid}
             ${invalid ? 'autofocus' : ''}>${escape(draft || '')}</textarea>
           ${reusable ? `<div class="choice">
-            <input id="reuse" type="checkbox" name="reuse"${reuse ? ' checked' : ''}>
+            <input id="reuse" type="checkbox" name="reuse" switch${reuse ? ' checked' : ''}>
             <label for="reuse">Reuse this answer on other applications</label>
           </div>` : ''}`}
         <button type="submit" class="primary">Send answer</button>
@@ -270,7 +291,7 @@ export function channelList(channels) {
       ${item.text ? `<span class="meta preview">${item.sender === 'operator' ? 'You · ' : ''}${escape(item.text)}</span>
       <span class="meta">${when(item.created_at)}</span>` : '<span class="meta">No messages yet</span>'}
     </a></li>`).join('')}
-  </ul>` : '<p class="empty">A channel appears when an agent registers.</p>'}`;
+  </ul>` : emptyState('channels', 'A channel appears when an agent registers.')}`;
 }
 
 export function channelFragment(name, { messages, older }) {
@@ -284,20 +305,20 @@ export function channelFragment(name, { messages, older }) {
 }
 
 export function channelDetail(name, content, revision, csrf, messageId, { before, error, draft } = {}) {
-  return page(name + ' · Agent Inbox', `<main>
-    <a href="/channels" class="back">Back to channels</a>
+  return page(name + ' · Agent Inbox', `<main class="detail">
+    <header class="nav-bar">${backLink('/channels', 'Back to channels')}</header>
     <h1 class="channel-title">${escape(name)}</h1>
-    ${before ? `<p><a href="/channels/${escape(name)}">Latest messages</a></p>` : ''}
+    ${before ? `<p class="older"><a href="/channels/${escape(name)}">Latest messages</a></p>` : ''}
     <section class="chat-scroll" tabindex="0" aria-label="Conversation"
       ${before ? '' : `data-queue data-chat data-revision="${escape(revision)}"`}>${content}</section>
-    <p class="error" id="queue-status" role="status" hidden></p>
-    ${before ? '' : `<form class="compose" method="post" action="/channels/${escape(name)}" id="latest">
+    <p class="error toast glass" id="queue-status" role="status" hidden></p>
+    ${before ? '' : `<form class="compose glass" method="post" action="/channels/${escape(name)}" id="latest">
       ${csrfField(csrf)}<input type="hidden" name="id" value="${messageId}">
-      <label for="message">Message ${escape(name)}</label>
+      <label for="message" class="visually-hidden">Message ${escape(name)}</label>
       ${error ? `<p class="error" id="message-error" role="alert">${escape(error)}</p>` : ''}
-      <textarea id="message" name="text" rows="3" required maxlength="4000"
+      <textarea id="message" name="text" rows="1" required maxlength="4000" placeholder="Message ${escape(name)}"
         ${error ? 'aria-invalid="true" aria-describedby="message-error" autofocus' : ''}>${escape(draft || '')}</textarea>
-      <button type="submit" class="primary">Send message</button>
+      <button type="submit" class="primary">Send</button>
     </form>`}
   </main>`);
 }
