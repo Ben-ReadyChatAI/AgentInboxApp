@@ -48,6 +48,25 @@ if (installButton && !standalone) {
   window.addEventListener('appinstalled', () => { installButton.hidden = true; });
 }
 
+// Suggested replies: a tap fills the message field without sending it or opening the keyboard.
+const suggestionRow = document.querySelector('[data-suggestions]');
+const suggestionField = suggestionRow?.nextElementSibling?.querySelector('textarea');
+if (suggestionRow && suggestionField) {
+  const typing = () => { suggestionRow.hidden = suggestionField.value.trim() !== ''; };
+  typing();
+  suggestionField.addEventListener('input', typing);
+  suggestionRow.addEventListener('click', event => {
+    const chip = event.target.closest('.suggestion');
+    if (chip) suggestionField.value = chip.textContent;
+  });
+}
+// Polled pages carry the chips after the conversation. Replacing them only on change keeps them still.
+function syncSuggestions(next) {
+  const incoming = next.querySelector('[data-suggestions]');
+  incoming?.remove();
+  if (incoming && suggestionRow && suggestionRow.innerHTML !== incoming.innerHTML) suggestionRow.replaceChildren(...incoming.childNodes);
+}
+
 const queue = document.querySelector('[data-queue]');
 if (queue) {
   const status = document.querySelector('#queue-status');
@@ -142,6 +161,7 @@ if (queue) {
           const next = new DOMParser().parseFromString(await response.text(), 'text/html');
           // A tab switch during the request makes this response belong to the previous tab.
           if (url === location.href && !holdingFocus()) {
+            syncSuggestions(next);
             const reply = replyScroll();
             if (reply) updateSession(next, reply);
             else {
@@ -481,6 +501,25 @@ if (lightbox?.showModal) {
     lightbox.showModal();
   });
   lightbox.addEventListener('click', event => { if (!event.target.closest('button')) lightbox.close(); });
+}
+
+// The Suggested replies switch saves at once. A failed save puts the switch back.
+const suggestionSetting = document.querySelector('[data-suggestion-setting]');
+if (suggestionSetting) {
+  const toggle = suggestionSetting.querySelector('[switch]');
+  toggle.addEventListener('change', async () => {
+    const body = new URLSearchParams(new FormData(suggestionSetting));
+    toggle.disabled = true;
+    try {
+      const response = await fetch(suggestionSetting.action, { method: 'POST', body });
+      if (!response.ok) throw new Error(response.status);
+    } catch {
+      toggle.checked = !toggle.checked;
+      suggestionSetting.querySelector('#suggestions-help').textContent = 'The setting could not be saved. Try again.';
+    } finally {
+      toggle.disabled = false;
+    }
+  });
 }
 
 const notifications = document.querySelector('#notifications');

@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import { deliverPush, deliverTelegram, subscriptionFrom, watchSessions } from './notifications.mjs';
 import { imageType, imageTypes, readRelayKey, sessionImageLimit, sessionImagePath, sessionPath, sessionRequest, sessionUploadLimit } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
-import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings } from './views.mjs';
+import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings, suggestionChips } from './views.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
 const secret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
@@ -92,6 +92,15 @@ export function createApp(env) {
       store.agentForKey(value.toString('hex'));
     if (!agent) fail(401, 'Agent key is invalid.');
     return agent;
+  }
+  // Suggested replies come from the host bridge, which runs Claude on the operator's subscription.
+  // Nothing is asked when the setting is off; the chip row is left out entirely.
+  async function replySuggestions(title, messages) {
+    if (!sessionSocket || !store.suggestionsOn()) return '';
+    const result = messages.at(-1)?.from === 'agent' ? await sessionRequest(sessionSocket, '/suggestions', {
+      title, messages: messages.slice(-6),
+    }).catch(() => null) : null;
+    return suggestionChips(result);
   }
   function renderFragment(req, res, content, render) {
     const revision = '"' + hash(content).toString('hex') + '"';
@@ -191,7 +200,13 @@ export function createApp(env) {
       return renderFragment(req, res, content, revision => inbox(view, content, revision, !!sessionSocket));
     }
 
-    if (get && path === '/settings') return html(res, 200, settings(csrf, vapid?.publicKey));
+    if (get && path === '/settings') return html(res, 200, settings(csrf, vapid?.publicKey, store.suggestionsOn()));
+    if (post && path === '/settings') {
+      const form = await readForm(req);
+      if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
+      store.setSuggestions(form.get('suggestions') === 'on');
+      return redirect(res, '/settings');
+    }
 
     if (get && path === '/channels') {
       const content = channelList(store.channels());
@@ -232,10 +247,14 @@ export function createApp(env) {
       });
       const item = withNickname(session);
       const content = sessionReply(item);
-      if (get) return renderFragment(req, res, content, revision =>
-        sessionDetail(item, content, revision, csrf, randomUUID(), {
-          receipt: item.conversation?.some(message => message.id === receiptId) ? undefined : receipt,
-        }));
+      if (get) {
+        const chips = item.canSend ? await replySuggestions(item.nickname || item.title, item.state === 'Busy' ? [] :
+          (item.conversation || []).map(message => ({ from: message.state ? 'operator' : 'agent', text: message.text }))) : '';
+        return renderFragment(req, res, content + chips, revision =>
+          sessionDetail(item, content, revision, csrf, randomUUID(), {
+            receipt: item.conversation?.some(message => message.id === receiptId) ? undefined : receipt, suggestions: chips,
+          }));
+      }
 
       if (form.has('favorite')) {
         store.favoriteSession(item.id, form.get('favorite') === '1');
@@ -275,8 +294,12 @@ export function createApp(env) {
       const history = store.messagesBefore(name, before);
       const content = channelFragment(name, history);
       if (get) {
-        return renderFragment(req, res, content, revision =>
-          channelDetail(name, content, revision, csrf, randomUUID(), { before: url.searchParams.has('before') }));
+        const before = url.searchParams.has('before');
+        const chips = before ? '' : await replySuggestions(name, history.messages.map(message => ({
+          from: message.sender === 'operator' ? 'operator' : 'agent', text: message.text,
+        })));
+        return renderFragment(req, res, content + chips, revision =>
+          channelDetail(name, content, revision, csrf, randomUUID(), { before, suggestions: chips }));
       }
       const form = await readForm(req);
       if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');

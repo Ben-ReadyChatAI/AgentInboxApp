@@ -129,6 +129,10 @@ export function openStore(path) {
   const readFavorite = db.prepare('SELECT 1 FROM session_favorites WHERE id = ?');
   const addFavorite = db.prepare('INSERT INTO session_favorites (id) VALUES (?) ON CONFLICT DO NOTHING');
   const removeFavorite = db.prepare('DELETE FROM session_favorites WHERE id = ?');
+  db.exec('CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  const readPreference = db.prepare('SELECT value FROM preferences WHERE name = ?');
+  const savePreference = db.prepare(`INSERT INTO preferences (name, value) VALUES (?, ?)
+    ON CONFLICT(name) DO UPDATE SET value = excluded.value`);
 
   return {
     create(agent, input) {
@@ -167,6 +171,9 @@ export function openStore(path) {
     sessionNickname: id => readNickname.get(id)?.nickname,
     sessionFavorite: id => !!readFavorite.get(id),
     favoriteSession: (id, on) => void (on ? addFavorite : removeFavorite).run(id),
+    // Suggested replies are on unless the operator turned them off.
+    suggestionsOn: () => readPreference.get('suggestions')?.value !== 'off',
+    setSuggestions: on => void savePreference.run('suggestions', on ? 'on' : 'off'),
     renameSession(id, nickname) {
       if (typeof nickname !== 'string' || nickname.length > sessionNicknameLimit || /[\0\r\n]/.test(nickname)) {
         fail(400, `Use a single line of up to ${sessionNicknameLimit} characters.`);

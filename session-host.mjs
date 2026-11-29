@@ -9,6 +9,7 @@ import {
 } from './sessions.mjs';
 import { localSessions } from './session-providers.mjs';
 import { localSummaryModel, sessionSummaries } from './session-summaries.mjs';
+import { claudeSuggester, readSuggestionRequest, replySuggestions } from './session-suggestions.mjs';
 
 const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', agy: 'Antigravity' };
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
@@ -54,7 +55,7 @@ function replyRank({ reply, replyAt }) {
   return Number.isFinite(replyAt) && replyAt > 0 ? replyAt : 0;
 }
 
-export function createSessionHost({ providers, journal = ':memory:', relayKey, summarize, uploads }) {
+export function createSessionHost({ providers, journal = ':memory:', relayKey, summarize, uploads, suggest }) {
   if (uploads) mkdirSync(uploads, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(journal);
   db.exec(`CREATE TABLE IF NOT EXISTS sends (
@@ -76,6 +77,7 @@ export function createSessionHost({ providers, journal = ':memory:', relayKey, s
     SELECT id FROM sends WHERE session = ? AND body IS NOT NULL ORDER BY sent_at DESC, rowid DESC LIMIT -1 OFFSET 6
   )`);
   const summaries = sessionSummaries(db, summarize);
+  const suggestions = replySuggestions(db, suggest);
 
   // Images appear only for paths in this session's own replies and the operator's uploads to it.
   function conversationOf(sid, session) {
@@ -114,6 +116,10 @@ export function createSessionHost({ providers, journal = ':memory:', relayKey, s
         return res.writeHead(200, {
           'Content-Type': imageTypes[imageType(image.data)], 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff',
         }).end(image.data);
+      }
+      // The inbox asks only while a chat is open and its Suggested replies setting is on.
+      if (req.method === 'POST' && path === '/suggestions') {
+        return json(200, suggestions.read(await readSuggestionRequest(req)));
       }
       if (!sid || !['GET', 'POST'].includes(req.method)) fail(404, 'Session route not found.');
       if (req.method === 'GET') {
@@ -172,6 +178,7 @@ export function createSessionHost({ providers, journal = ':memory:', relayKey, s
   });
   server.once('close', () => {
     summaries.close();
+    suggestions.close();
     db.close();
   });
   return server;
@@ -185,6 +192,7 @@ if (import.meta.main) {
   const bridge = createSessionHost({
     providers: localSessions({ root }), journal: join(root, 'delivery.sqlite'), relayKey: readRelayKey(root), uploads: join(root, 'uploads'),
     summarize: localSummaryModel(process.env.AGENT_SESSIONS_SUMMARY_MODEL),
+    suggest: claudeSuggester(),
   });
   bridge.listen(socket, () => {
     chmodSync(socket, 0o600);

@@ -101,6 +101,8 @@ On Linux, the bridge also shows running Antigravity CLI (`agy`) conversations us
 
 Set `AGENT_SESSIONS_SUMMARY_MODEL` on the host bridge to the name of a model already installed in local Ollama, such as `qwen2.5vl:3b`. Opening a session generates a short summary from its saved context and recent replies through `127.0.0.1:11434`, then caches the result in the bridge journal. Changes refresh at most once a minute per open session. The latest reply remains available during generation.
 
+Suggested replies appear as chips above the message field when an open session or channel ends with an agent reply. The bridge runs `claude -p --model sonnet` under the host user's Claude login, with no tools, MCP servers, hooks, skills, user settings or saved session, from an empty temporary folder and an environment that drops any API key. If Claude ever reports an API key as its auth source, suggestions stop until the bridge restarts. Results are cached in the bridge journal by the exact context sent, and at most two run at once. Turn them off in Settings to make no calls at all.
+
 The Sessions list uses provider marks from [Anthropic](https://www.anthropic.com/press-kit), [OpenAI](https://openai.com/brand/), [OpenCode](https://opencode.ai/brand), and [Google Antigravity](https://antigravity.google/press). The marks belong to their respective owners.
 
 ## HTTP API

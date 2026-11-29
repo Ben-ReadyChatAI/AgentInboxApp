@@ -571,6 +571,32 @@ form.compose:focus-within { box-shadow: inset 0 0 0 var(--focus-ring) var(--tint
 .send .icon { inline-size: calc(var(--icon) * 0.8); block-size: calc(var(--icon) * 0.8); stroke-width: var(--icon-stroke-strong); }
 p.compose { margin-block-start: var(--space-3); text-align: center; font-size: var(--t-footnote); }
 
+/* Suggested replies sit just above the compose bar. They are content, not chrome: solid chips that
+   scroll sideways to the screen edges. The placeholder keeps the chip height so the row does not jump. */
+.suggestions {
+  display: flex;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+  margin-inline: calc(-1 * var(--space-4));
+  padding-inline: var(--space-4);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.suggestions:empty { display: none; }
+.suggestions + form.compose { margin-block-start: var(--space-2); }
+.suggestions > p { display: flex; align-items: center; min-block-size: var(--tap); padding-inline: var(--space-4); }
+.suggestion {
+  flex: none;
+  max-inline-size: 85%;
+  overflow: hidden;
+  background: var(--surface);
+  font-size: var(--t-subhead);
+  font-weight: var(--w-regular);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Rename opens as a glass popover anchored to its button. */
 .nav-bar:has(.nav-actions) { grid-template-columns: var(--tap) minmax(0, 1fr) auto; }
 .nav-actions { grid-column: 3; display: flex; gap: var(--space-2); }
@@ -844,6 +870,7 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
 .group > p.meta, .install-steps { padding-block: var(--space-3); }
 .group > #notifications:not([hidden]) + #notification-status { padding-block-start: 0; }
 .group > #notification-status:empty { display: none; }
+.group > .choice + p.meta { padding-block-start: 0; }
 .install-group:not(:has(.install > :not([hidden]))) { display: none; }
 .group button {
   display: flex;
