@@ -5,13 +5,13 @@ import { dirname } from 'node:path';
 import { deliverPush, deliverTelegram, subscriptionFrom } from './notifications.mjs';
 import { readRelayKey, sessionPath, sessionRequest } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
-import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply } from './views.mjs';
+import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings } from './views.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
 const secret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const agentName = new RegExp('^' + namePattern + '$');
 const validNext = path => questionPath.test(path || '') || channelPath.test(path || '') ||
-  sessionPath.test(path || '') || path === '/channels' || path === '/sessions';
+  sessionPath.test(path || '') || path === '/channels' || path === '/sessions' || path === '/settings';
 const sessionAge = 30 * 24 * 3600;
 const publicFiles = new Map(Object.entries({
   '/app.css': 'text/css; charset=utf-8',
@@ -185,18 +185,20 @@ export function createApp(env) {
     if (get && (path === '/' || path === '/login')) {
       const view = url.searchParams.get('view') === 'answered' ? 'answered' : 'pending';
       const content = queueFragment(view, store.list(view), csrf);
-      return renderFragment(req, res, content, revision => inbox(view, content, revision, csrf, vapid?.publicKey, !!sessionSocket));
+      return renderFragment(req, res, content, revision => inbox(view, content, revision, !!sessionSocket));
     }
+
+    if (get && path === '/settings') return html(res, 200, settings(csrf, vapid?.publicKey));
 
     if (get && path === '/channels') {
       const content = channelList(store.channels());
-      return renderFragment(req, res, content, revision => inbox('channels', content, revision, csrf, vapid?.publicKey, !!sessionSocket));
+      return renderFragment(req, res, content, revision => inbox('channels', content, revision, !!sessionSocket));
     }
 
     if (sessionSocket && get && path === '/sessions') {
       const { sessions } = await sessionRequest(sessionSocket, path).catch(() => ({ sessions: null }));
       const content = sessionList(sessions?.map(withNickname) ?? null);
-      return renderFragment(req, res, content, revision => inbox('sessions', content, revision, csrf, vapid?.publicKey, true));
+      return renderFragment(req, res, content, revision => inbox('sessions', content, revision, true));
     }
 
     if (sessionSocket && sessionPath.test(path) && (get || post)) {

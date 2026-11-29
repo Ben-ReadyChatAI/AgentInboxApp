@@ -1,6 +1,22 @@
 // iOS Safari only shows :active press states on pages that listen for touches.
 document.addEventListener('touchstart', () => {}, { passive: true });
 
+// The server only knows UTC; show times the way the phone does.
+function localize(root = document) {
+  const now = new Date();
+  const midnight = date => new Date(date).setHours(0, 0, 0, 0);
+  for (const time of root.querySelectorAll('time[data-local]')) {
+    const date = new Date(time.dateTime);
+    if (Number.isNaN(date.getTime())) continue;
+    const days = Math.round((midnight(now) - midnight(date)) / 86400000);
+    const clock = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const year = date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' };
+    time.textContent = days === 0 ? `Today ${clock}` : days === 1 ? `Yesterday ${clock}` :
+      `${date.toLocaleDateString([], { month: 'short', day: 'numeric', ...year })}, ${clock}`;
+  }
+}
+localize();
+
 const installButton = document.querySelector('#install-app');
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 if (standalone) document.querySelector('#install-help')?.setAttribute('hidden', '');
@@ -66,30 +82,38 @@ if (queue) {
       if (updated && current.innerHTML !== updated.innerHTML) current.replaceChildren(...updated.childNodes);
     }
   }
-  // Other tabs keep a fresh copy of Sessions, so the tab opens instantly and the bridge stays warm.
-  const sessionsTab = document.querySelector('.tabs a[href="/sessions"]');
-  let preload;
-  async function preloadSessions() {
-    if (document.hidden || !sessionsTab || location.pathname === '/sessions') return;
-    try {
-      const response = await fetch('/sessions', {
-        headers: { 'X-Inbox-Fragment': 'queue', 'If-None-Match': preload?.revision ?? '' },
-        signal: AbortSignal.timeout?.(4500),
-      });
-      if (response.status === 200) {
-        preload = { html: await response.text(), revision: response.headers.get('ETag') };
-        // Fetch the provider logos now, so the instant switch does not show them popping in.
-        for (const [, src] of preload.html.matchAll(/src="(\/icons\/session-[a-z]+\.png)"/g)) new Image().src = src;
-      } else if (response.status !== 304) preload = undefined;
-    } catch { preload = undefined; }
+  // Tabs keep fresh copies of each other, so switching is instant and never waits on the network.
+  const tabs = [...document.querySelectorAll('.tabs a')];
+  const here = () => location.pathname + location.search;
+  const copies = new Map();
+  async function preloadTabs() {
+    if (document.hidden) return;
+    await Promise.all(tabs.map(async tab => {
+      const href = tab.getAttribute('href');
+      if (href === here()) return;
+      try {
+        const response = await fetch(href, {
+          headers: { 'X-Inbox-Fragment': 'queue', 'If-None-Match': copies.get(href)?.revision ?? '' },
+          signal: AbortSignal.timeout?.(4500),
+        });
+        if (response.status === 200) {
+          const html = await response.text();
+          copies.set(href, { html, revision: response.headers.get('ETag'), at: Date.now() });
+          // Fetch the provider logos now, so the switch does not show them popping in.
+          for (const [, src] of html.matchAll(/src="(\/icons\/session-[a-z]+\.png)"/g)) new Image().src = src;
+        } else if (response.status === 304 && copies.has(href)) copies.get(href).at = Date.now();
+        else copies.delete(href);
+      } catch { copies.delete(href); }
+    }));
   }
   let timer;
   let busy = false;
+  let again = false;
   async function refresh() {
-    if (busy) return;
+    if (busy) return void (again = true);
     busy = true;
     clearTimeout(timer);
-    const preloading = preloadSessions();
+    const preloading = preloadTabs();
     if (!document.hidden && !holdingFocus()) {
       try {
         const url = location.href;
@@ -106,6 +130,7 @@ if (queue) {
             else {
               const pinned = chat && queue.scrollHeight - queue.scrollTop - queue.clientHeight < 40;
               queue.replaceChildren(...next.body.childNodes);
+              localize(queue);
               markDismissals();
               if (pinned) queue.scrollTop = queue.scrollHeight;
             }
@@ -120,28 +145,36 @@ if (queue) {
     }
     await preloading;
     busy = false;
-    timer = setTimeout(refresh, 5000);
+    timer = setTimeout(refresh, again ? 0 : 5000);
+    again = false;
   }
   timer = setTimeout(refresh, 5000);
-  preloadSessions();
+  preloadTabs();
   // Hidden pages skip polls, so catch up the moment the page is shown again.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
 
-  // Swiping a pending row left dismisses it after an undo window. Keyed by form action so the
-  // state survives the polled refresh replacing the rows. A null timer means the POST was sent.
+  // Dismissing hides the row and offers Undo for a few seconds before anything is sent. Keyed by
+  // form action so the state survives the polled refresh replacing the rows. A null timer means sent.
   const dismissals = new Map();
+  const undo = document.querySelector('#undo-dismiss');
   const rowFor = action => queue.querySelector(`.dismiss[action="${action}"]`)?.parentElement;
   let swiped = false;
   function markDismissals() {
+    let waiting = 0;
     for (const [action, timer] of dismissals) {
+      if (timer) waiting++;
       const row = rowFor(action);
-      if (!row) continue;
-      row.hidden = timer === null;
-      row.classList.toggle('is-dismissing', !!timer);
-      row.querySelector('.dismiss button').textContent = timer ? 'Undo' : 'Dismiss';
+      if (row && !row.classList.contains('is-leaving')) row.hidden = true;
+    }
+    const count = queue.querySelector('.count');
+    if (count && dismissals.size) count.textContent = queue.querySelectorAll('.queue li:not([hidden])').length || '';
+    if (undo) {
+      undo.hidden = !waiting;
+      undo.firstElementChild.textContent = waiting > 1 ? `${waiting} questions dismissed` : 'Question dismissed';
     }
   }
+  const settle = () => document.startViewTransition ? document.startViewTransition(markDismissals) : markDismissals();
   async function sendDismissal(action, keepalive = false) {
     const form = rowFor(action)?.querySelector('.dismiss');
     dismissals.set(action, null);
@@ -156,17 +189,35 @@ if (queue) {
       dismissals.delete(action);
       const row = rowFor(action);
       if (row) row.hidden = false;
+      markDismissals();
       status.hidden = false;
       status.textContent = 'The question could not be dismissed. Try again.';
     }
   }
-  function restore(action) {
-    clearTimeout(dismissals.get(action));
-    dismissals.delete(action);
-    const row = rowFor(action);
-    row?.classList.remove('is-dismissing');
-    if (row) row.querySelector('.dismiss button').textContent = 'Dismiss';
+  // One shared window: each new dismissal restarts it for the ones still waiting.
+  function dismiss(action) {
+    for (const timer of dismissals.values()) clearTimeout(timer);
+    dismissals.set(action, 1);
+    for (const [key, timer] of dismissals) if (timer) dismissals.set(key, setTimeout(() => sendDismissal(key), 4000));
   }
+  undo?.querySelector('button').addEventListener('click', () => {
+    for (const [action, timer] of dismissals) {
+      if (!timer) continue;
+      clearTimeout(timer);
+      dismissals.delete(action);
+      const row = rowFor(action);
+      if (row) row.hidden = false;
+    }
+    settle();
+  });
+  // The row's own Dismiss button takes the same path, so it gets the same Undo.
+  queue.addEventListener('submit', event => {
+    const action = event.target.matches('.queue .dismiss') && event.target.getAttribute('action');
+    if (!action) return;
+    event.preventDefault();
+    dismiss(action);
+    settle();
+  });
   queue.addEventListener('pointerdown', event => {
     swiped = false;
     const row = event.pointerType === 'touch' && !swipe ? event.target.closest('.queue li') : null;
@@ -194,23 +245,23 @@ if (queue) {
     if (!active) return;
     swiped = true;
     row.classList.remove('is-dragging');
-    row.style.transform = '';
-    if (event.type === 'pointerup' && -dx > row.offsetWidth * 0.35) {
-      dismissals.set(action, setTimeout(() => sendDismissal(action), 4000));
-      markDismissals();
-    }
+    if (event.type !== 'pointerup' || -dx < row.offsetWidth * 0.35) return void (row.style.transform = '');
+    // The row finishes its slide off the edge, then the list closes up.
+    dismiss(action);
+    row.classList.add('is-leaving');
+    row.style.transform = 'translateX(-100%)';
+    markDismissals();
+    setTimeout(() => {
+      row.classList.remove('is-leaving');
+      row.style.transform = '';
+      settle();
+    }, 220);
   };
   queue.addEventListener('pointerup', endSwipe);
   queue.addEventListener('pointercancel', endSwipe);
   queue.addEventListener('click', event => {
     // Some browsers fire a click at the end of a swipe; it must not open the question.
-    if (swiped) return event.preventDefault();
-    const action = event.target.closest('.dismiss')?.getAttribute('action');
-    if (!dismissals.get(action)) return;
-    event.preventDefault();
-    restore(action);
-    // A focused button inside the list would pause the polled refresh.
-    event.target.closest('button')?.blur();
+    if (swiped) event.preventDefault();
   });
   // Leaving the page or the tab sends any dismissal still waiting out its undo window.
   function sendWaiting(keepalive) {
@@ -223,48 +274,47 @@ if (queue) {
   }
   window.addEventListener('pagehide', () => sendWaiting(true));
 
-  sessionsTab?.addEventListener('click', event => {
-    if (!preload || location.pathname === '/sessions' || holdingFocus() ||
-        event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  for (const tab of tabs) tab.addEventListener('click', event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const href = tab.getAttribute('href');
+    // As on iPhone, tapping the tab you are on returns to the top.
+    if (href === here()) return void (event.preventDefault(), scrollTo({ top: 0, behavior: 'smooth' }));
+    const copy = copies.get(href);
+    // A missing or old copy means a normal page load, which is always current.
+    if (!copy || Date.now() - copy.at > 12000 || holdingFocus()) return;
     event.preventDefault();
-    const { html, revision } = preload;
-    function show() {
-      queue.replaceChildren(...new DOMParser().parseFromString(html, 'text/html').body.childNodes);
-      queue.dataset.revision = revision;
-      queue.setAttribute('aria-label', 'Session list');
-      sessionsTab.parentElement.querySelector('[aria-current]')?.removeAttribute('aria-current');
-      sessionsTab.setAttribute('aria-current', 'page');
-      // Focus the section, not its heading: focus inside the list pauses the polled refresh.
+    try {
+      sendWaiting(false);
+      // Tabs are peers, so switching replaces the history entry instead of stacking one.
+      history.replaceState(null, '', href);
+      const name = tab.textContent.trim();
+      queue.replaceChildren(...new DOMParser().parseFromString(copy.html, 'text/html').body.childNodes);
+      queue.dataset.revision = copy.revision;
+      queue.setAttribute('aria-label', name === 'Sessions' ? 'Session list' : name === 'Channels' ? 'Channel list' : 'Question list');
+      tab.parentElement.querySelector('[aria-current]')?.removeAttribute('aria-current');
+      tab.setAttribute('aria-current', 'page');
+      document.querySelector('.masthead h1').textContent = name;
+      document.title = name + ' · Agent Inbox';
+      copies.delete(href);
+      localize(queue);
+      markDismissals();
+      // Screen readers land on the new list. Focus inside the list would pause the polled refresh.
       queue.tabIndex = -1;
       queue.focus({ preventScroll: true });
       scrollTo(0, 0);
-    }
-    try {
-      sendWaiting(false);
-      history.pushState(null, '', '/sessions');
-      // Cross-fade the list while the tab selection glides across, as a full page change would.
-      if (document.startViewTransition) document.startViewTransition(show).updateCallbackDone.catch(() => location.assign('/sessions'));
-      else show();
+      // Confirm the copy is current straight away instead of waiting for the next poll.
+      refresh();
     } catch {
-      location.assign('/sessions');
+      location.assign(href);
     }
   });
-  // Back and Forward over that switch simply load the page. A reload keeps the pushed entry
-  // same-document, so the reloaded page needs this listener too.
-  window.addEventListener('popstate', () => location.reload());
 }
 
 const sessionCompose = document.querySelector('[data-session-compose]');
 if (sessionCompose) {
   const send = sessionCompose.querySelector('button[type="submit"]');
-  sessionCompose.addEventListener('submit', () => {
-    send.disabled = true;
-    send.textContent = 'Sending…';
-  });
-  window.addEventListener('pageshow', () => {
-    send.disabled = false;
-    send.textContent = 'Send';
-  });
+  sessionCompose.addEventListener('submit', () => { send.disabled = true; });
+  window.addEventListener('pageshow', () => { send.disabled = false; });
 }
 
 const notifications = document.querySelector('#notifications');

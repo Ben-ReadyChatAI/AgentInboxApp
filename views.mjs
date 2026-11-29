@@ -4,7 +4,9 @@ import { sessionNicknameLimit } from './store.mjs';
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escape = value => String(value).replace(/[&<>"']/g, char => entities[char]);
 const date = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
-const when = value => `<time datetime="${value}">${date.format(new Date(value))} UTC</time>`;
+// app.js rewrites these in the phone's own time zone; the UTC text is the fallback.
+const localWhen = value => `<time datetime="${value}" data-local>${date.format(new Date(value))} UTC</time>`;
+const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const relativeTime = new Intl.RelativeTimeFormat('en', { style: 'short' });
 const csrfField = value => `<input type="hidden" name="csrf" value="${value}">`;
 // A separate form, so the answer field's required attribute cannot block it.
@@ -39,6 +41,16 @@ function age(stamp) {
   return `<time datetime="${time.toISOString()}" title="${date.format(time)} UTC">${label}</time>`;
 }
 
+// Rows show a compact age, as Mail does: now, 5m, 3h, 2d, then the date.
+function ago(value) {
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime()) || time.getTime() <= 0) return '';
+  const minutes = Math.max(0, Math.floor((Date.now() - time) / 60000));
+  const label = minutes < 1 ? 'now' : minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` :
+    minutes < 10080 ? `${Math.floor(minutes / 1440)}d` : day.format(time);
+  return `<time datetime="${time.toISOString()}" title="${date.format(time)} UTC">${label}</time>`;
+}
+
 // Line icons drawn on a 24-unit grid, in the spirit of SF Symbols. Presentation attributes pass the CSP.
 const icons = {
   pending: '<path d="M4 13.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4.5M4 13.5 6.2 6.3A2 2 0 0 1 8.1 5h7.8a2 2 0 0 1 1.9 1.3l2.2 7.2h-4.2a1 1 0 0 0-.9.6l-.6 1.3a1 1 0 0 1-.9.6h-2.8a1 1 0 0 1-.9-.6l-.6-1.3a1 1 0 0 0-.9-.6Z"/>',
@@ -46,10 +58,13 @@ const icons = {
   answered: '<circle cx="12" cy="12" r="8.25"/><path d="m8.5 12.3 2.4 2.4 4.6-5"/>',
   sessions: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m7.5 9.5 2.5 2.5-2.5 2.5m5 0h4"/>',
   back: '<path d="M14.5 5.5 8 12l6.5 6.5"/>',
+  more: '<path d="M6 12h.01M12 12h.01M18 12h.01"/>',
+  send: '<path d="M12 19V5.5m-6 6 6-6 6 6"/>',
 };
 const icon = (name, className = 'icon') => `<svg class="${className}" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 const emptyState = (name, text) => `<div class="empty-state">${icon(name, 'empty-icon')}<p class="empty">${text}</p></div>`;
-const backLink = (href, label) => `<a href="${href}" class="back glass">${icon('back')}<span class="visually-hidden">${label}</span></a>`;
+const roundLink = (href, name, label, className = '') => `<a href="${href}" class="round glass${className}">${icon(name)}<span class="visually-hidden">${label}</span></a>`;
+const backLink = (href, label) => roundLink(href, 'back', label, ' back');
 
 export function page(title, content) {
   return `<!doctype html>
@@ -104,37 +119,49 @@ export function queueFragment(view, items, csrf) {
   return `<h2>${pending ? 'Waiting for your answer' : 'Recent answers'}${items.length ? ` <span class="count">${items.length}</span>` : ''}</h2>
   ${items.length ? `<ul class="queue">
     ${items.map(item => `<li><a href="/questions/${item.id}">
-      <span class="row-question" id="question-${item.id}">${escape(item.question)}</span>
-      <span class="meta"><strong>${escape(item.agent)}</strong> · ${escape(item.run_id)} · ${when(item.answered_at || item.created_at)}${item.answered_via === 'dismissed' ? ' · Dismissed' : ''}</span>
+      <span class="row-head"><strong>${escape(item.agent)}</strong>${ago(item.answered_at || item.created_at)}</span>
+      <span class="row-question" id="question-${item.id}">${escape(item.question.replace(/\s+/g, ' '))}</span>
+      ${item.answer && item.answered_via !== 'dismissed' ? `<span class="meta preview row-answer">${escape(item.answer)}</span>` : ''}
+      <span class="meta">${escape(item.run_id)}${item.answered_via === 'dismissed' ? ' · Dismissed' : ''}</span>
     </a>${pending ? dismissForm(item, csrf, ` aria-describedby="question-${item.id}"`) : ''}</li>`).join('')}
   </ul>` : pending ? emptyState('pending', 'There are no pending questions.') : emptyState('answered', 'There are no answered questions yet.')}`;
 }
 
-export function inbox(view, content, revision, csrf, key, showSessions = false) {
+const tabTitles = { pending: 'Pending', channels: 'Channels', answered: 'Answered', sessions: 'Sessions' };
+
+export function inbox(view, content, revision, showSessions = false) {
   const current = tab => tab === view ? ' aria-current="page"' : '';
-  const tab = (href, name, label) => `<a href="${href}"${current(name)}>${icon(name)}<span>${label}</span></a>`;
-  return page('Agent Inbox', `<main class="tab-page">
+  const tab = (href, name) => `<a href="${href}"${current(name)}>${icon(name)}<span>${tabTitles[name]}</span></a>`;
+  return page(tabTitles[view] + ' · Agent Inbox', `<main class="tab-page">
     <header class="masthead">
-      <h1>Agent Inbox</h1>
+      <h1>${tabTitles[view]}</h1>
+      ${roundLink('/settings', 'more', 'Settings')}
     </header>
     <nav aria-label="Inbox" class="tabs glass">
-      ${tab('/', 'pending', 'Pending')}
-      ${tab('/channels', 'channels', 'Channels')}
-      ${tab('/?view=answered', 'answered', 'Answered')}
-      ${showSessions ? tab('/sessions', 'sessions', 'Sessions') : ''}
+      ${tab('/', 'pending')}
+      ${tab('/channels', 'channels')}
+      ${tab('/?view=answered', 'answered')}
+      ${showSessions ? tab('/sessions', 'sessions') : ''}
     </nav>
     <section data-queue data-revision="${escape(revision)}" aria-label="${view === 'sessions' ? 'Session list' : view === 'channels' ? 'Channel list' : 'Question list'}">
       ${content}
     </section>
     <p class="error toast glass" id="queue-status" role="status" hidden></p>
+    <div class="undo toast glass" id="undo-dismiss" role="status" hidden><span></span><button type="button">Undo</button></div>
+  </main>`);
+}
+
+export function settings(csrf, key) {
+  return page('Settings · Agent Inbox', `<main class="detail">
+    <header class="nav-bar">${backLink('/', 'Back to inbox')}<h1 class="channel-title">Settings</h1></header>
     <section class="settings" aria-labelledby="notification-heading">
       <h2 id="notification-heading">Notifications</h2>
       <div class="group">
         ${key ? `<button type="button" id="notifications" data-key="${escape(key)}" data-csrf="${csrf}" hidden>Enable notifications</button>
         <p id="notification-status" class="meta" role="status"></p>` :
           '<p class="meta">Push notifications are unavailable on this server address.</p>'}
-        ${install}
       </div>
+      <div class="group install-group">${install}</div>
       <form method="post" action="/logout" aria-label="Sign out" class="group sign-out">
         ${csrfField(csrf)}<button type="submit">Sign out</button>
       </form>
@@ -157,12 +184,10 @@ export function sessionList(sessions) {
     sessions.length ? `<ul class="queue">
     ${sessions.map(item => {
       const location = item.repo || item.project;
-      const lastReply = item.reply && age(item.replyAt);
       return `<li><a class="session-row" href="/sessions/${escape(item.id)}">
       ${sessionIcon(item.id)}
-      <span class="row-question preview">${escape(item.nickname || item.title)}</span>
-      ${sessionIndicator(item.state)}
-      <span class="meta">${escape(item.provider)}${location ? ' · ' + escape(location) : ''} · ${escape(item.state)}${lastReply ? ' · Reply ' + lastReply : ''}${item.canSend ? '' : ' · Read only'}</span>
+      <span class="row-head"><span class="row-question preview">${escape(item.nickname || item.title)}</span>${item.reply ? ago(item.replyAt) : ''}${sessionIndicator(item.state)}</span>
+      <span class="meta">${escape(item.provider)}${location ? ' · ' + escape(location) : ''} · ${escape(item.state)}${item.canSend ? '' : ' · Read only'}</span>
       <span class="meta preview">${escape(replyPreview(item.reply || '') || 'No visible reply yet')}</span>
     </a></li>`;
     }).join('')}
@@ -177,23 +202,12 @@ export function sessionReply(item) {
       item.summaryStatus === 'unavailable' ? 'Summary temporarily unavailable.' : 'No summary yet.';
   const conversation = item.conversation || (item.reply ? [{ id: 'reply', text: item.reply, at: item.replyAt }] : []);
   const latestReply = conversation.findLast(message => !message.state);
-  return `<p class="meta session-status" data-session-status>
-      ${sessionIcon(item.id)}
-      <span>${escape(item.provider)} · ${escape(item.state)}${item.method === 'hook' ? ' · Inbox connected' : ''}</span>
-      ${sessionIndicator(item.state)}
-    </p>
-    <h2 id="session-conversation">Recent conversation</h2>
-    <div class="chat-scroll session-thread" data-session-reply tabindex="0" role="region" aria-labelledby="session-conversation">
-      ${conversation.length ? `<ol class="thread">
-        ${conversation.map(message => `<li class="message${message.state ? ' from-you' : ''}" data-message="${escape(message.id)}">
-          <p class="meta"><strong>${message.state ? 'You' : escape(item.provider)}</strong>${message === latestReply ? ' · Latest reply' : ''}${age(message.at) ? ' · ' + age(message.at) : ''}${message.state === 'accepted' ? ' · Submitted' : ''}</p>
-          ${message.state ? `<p class="message-text">${escape(message.text)}</p>${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
-            `<div class="markdown">${markdown.render(message.text)}</div>`}
-        </li>`).join('')}
-      </ol>` : '<p class="empty">No visible reply yet.</p>'}
-    </div>
-    <details class="session-details">
-      <summary>Summary and session details</summary>
+  return `<details class="session-details">
+      <summary><span class="visually-hidden">Summary and session details: </span><span class="session-status" data-session-status>
+        ${sessionIcon(item.id)}
+        <span>${escape(item.provider)} · ${escape(item.state)}${item.method === 'hook' ? ' · Inbox connected' : ''}</span>
+        ${sessionIndicator(item.state)}
+      </span></summary>
       <div data-session-details>
         <p>${summary}</p>
         <dl class="session-facts">
@@ -202,7 +216,19 @@ export function sessionReply(item) {
           <div><dt>Last reply</dt><dd>${item.reply ? age(item.replyAt) || 'Time unavailable' : 'No reply yet'}</dd></div>
         </dl>
       </div>
-    </details>`;
+    </details>
+    <h2 id="session-conversation">Recent conversation</h2>
+    <div class="chat-scroll session-thread" data-session-reply tabindex="0" role="region" aria-labelledby="session-conversation">
+      ${conversation.length ? `<ol class="thread">
+        ${conversation.map(message => `<li class="message${message.state ? ' from-you' : ''}" data-message="${escape(message.id)}">
+          <p class="meta"><strong>${message.state ? 'You' : escape(item.provider)}</strong><span>${[
+            message === latestReply ? 'Latest reply' : '', age(message.at), message.state === 'accepted' ? 'Submitted' : '',
+          ].filter(Boolean).join(' · ')}</span></p>
+          ${message.state ? `<p class="message-text">${escape(message.text)}</p>${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
+            `<div class="markdown">${markdown.render(message.text)}</div>`}
+        </li>`).join('')}
+      </ol>` : '<p class="empty">No visible reply yet.</p>'}
+    </div>`;
 }
 
 export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft } = {}) {
@@ -211,8 +237,9 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
   return page(title + ' · Agent Inbox', `<main class="detail">
     <header class="nav-bar session-heading">
       ${backLink('/sessions', 'Back to sessions')}
+      <h1 class="channel-title">${escape(title)}</h1>
       <details class="session-rename"${renameError ? ' open' : ''}>
-        <summary id="rename-session" class="glass">Rename</summary>
+        <summary id="rename-session" class="round glass">${icon('more')}<span class="visually-hidden">Rename</span></summary>
         <form method="post" action="${path}" aria-labelledby="rename-session" class="glass">
           ${csrfField(csrf)}<label for="session-nickname">Session nickname</label>
           <input type="text" id="session-nickname" name="nickname" maxlength="${sessionNicknameLimit}"
@@ -224,7 +251,6 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
         </form>
       </details>
     </header>
-    <h1 class="channel-title">${escape(title)}</h1>
     <article data-queue data-revision="${escape(revision)}" aria-label="Session conversation">${content}</article>
     <p class="error toast glass" id="queue-status" role="status" hidden></p>
     ${receipt ? `<p class="meta compose" role="status">${receipt === 'accepted' ? 'Submitted to the session.' : unconfirmedDelivery}</p>` : ''}
@@ -233,9 +259,9 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
       ${csrfField(csrf)}<input type="hidden" name="id" value="${escape(id)}">
       <label for="session-message" class="visually-hidden">Message this session</label>
       ${item.method === 'peer' ? '<p class="meta">Claude Code may hold messages for approval.</p>' : ''}
-      <textarea id="session-message" name="text" rows="1" required maxlength="4000" placeholder="Message this session"
+      <textarea id="session-message" name="text" rows="1" required maxlength="4000" placeholder="Message"
         ${error ? 'aria-describedby="session-error"' : ''}>${escape(draft || '')}</textarea>
-      <button type="submit" class="primary">Send</button>
+      <button type="submit" class="primary send">${icon('send')}<span class="visually-hidden">Send</span></button>
     </form>` : item.provider === 'Antigravity' ?
       '<p class="meta compose">Reply through <a href="https://antigravity.google.com/">Antigravity Remote Control</a>.</p>' :
       '<p class="meta compose">This session is read only until its connection supports replies.</p>'}
@@ -250,35 +276,48 @@ export function questionDetail(item, csrf, error = '', draft = '', reuse = true)
   const answered = item.status === 'answered';
   const reusable = offersReuse(item);
   const invalid = error && !answered ? ' aria-invalid="true" aria-describedby="answer-error"' : '';
+  // The first paragraph is the question and the rest is the agent's instructions. An opening
+  // line that ends in a colon ("Acme asks:") only introduces it, so the question is the next one.
+  let [lead, ...rest] = item.question.split(/\n{2,}/);
+  let intro = '';
+  if (rest.length && /:\s*$/.test(lead)) [intro, lead, ...rest] = [lead, ...rest];
   return page('Question · Agent Inbox', `<main class="detail">
-    <header class="nav-bar">${backLink(answered ? '/?view=answered' : '/', 'Back to inbox')}</header>
+    <header class="nav-bar">
+      ${backLink(answered ? '/?view=answered' : '/', 'Back to inbox')}
+      <p class="channel-title">${escape(item.agent)}</p>
+      ${roundLink('/channels/' + escape(item.agent), 'channels', `Open ${escape(item.agent)} channel`)}
+    </header>
     <article class="question-page">
-      <p class="meta"><strong>${escape(item.agent)}</strong> · ${escape(item.run_id)} · ${when(item.created_at)}</p>
-      <h1 class="question">${escape(item.question)}</h1>
-      <p class="channel-link"><a href="/channels/${escape(item.agent)}">Open ${escape(item.agent)} channel</a></p>
+      <p class="meta">${escape(item.run_id)} · ${localWhen(item.created_at)}</p>
+      ${intro ? `<p class="meta">${escape(intro)}</p>` : ''}
+      <h1 class="question">${escape(lead)}</h1>
+      ${rest.length ? `<p class="question-more">${escape(rest.join('\n\n'))}</p>` : ''}
       ${error ? `<p class="error" id="answer-error" role="alert">${escape(error)}</p>` : ''}
       ${answered ? `<section class="answer">
         <h2>${item.answered_via === 'dismissed' ? 'Dismissed' : 'Answer saved'}</h2>
         <p class="reply">${escape(item.answer)}</p>
-        <p class="meta">${when(item.answered_at)} · ${item.answered_via === 'telegram' ? 'Telegram' : 'Web'}</p>
+        <p class="meta">${localWhen(item.answered_at)} · ${item.answered_via === 'telegram' ? 'Telegram' : 'Web'}</p>
       </section>` : `<form class="answer-form" method="post" action="/questions/${item.id}">
         ${csrfField(csrf)}
         ${item.choices.length ? `<fieldset><legend>Choose an answer</legend>
-          ${item.choices.map((choice, i) => `<div class="choice">
+          <div class="group">${item.choices.map((choice, i) => `<div class="choice">
             <input id="choice-${i}" type="radio" name="answer" value="${escape(choice)}" required${invalid}
               ${draft === choice ? 'checked' : ''} ${invalid && i === 0 ? 'autofocus' : ''}>
             <label for="choice-${i}">${escape(choice)}</label>
-          </div>`).join('')}
+          </div>`).join('')}</div>
         </fieldset>` : `<label for="answer">Your answer</label>
+          <div class="group">
           <textarea id="answer" name="answer" rows="4" required maxlength="${2000 - (reusable ? reusePrefix.length : 0)}"${invalid}
             ${invalid ? 'autofocus' : ''}>${escape(draft || '')}</textarea>
           ${reusable ? `<div class="choice">
             <input id="reuse" type="checkbox" name="reuse" switch${reuse ? ' checked' : ''}>
             <label for="reuse">Reuse this answer on other applications</label>
-          </div>` : ''}`}
+          </div>` : ''}
+          </div>`}
         <button type="submit" class="primary">Send answer</button>
       </form>
-      ${dismissForm(item, csrf)}`}
+      ${dismissForm(item, csrf)}
+      <p class="meta footnote">Dismissing tells the agent you’re busy and to use its best judgement.</p>`}
     </article>
   </main>`);
 }
@@ -287,27 +326,32 @@ export function channelList(channels) {
   return `<h2>Agent channels</h2>
   ${channels.length ? `<ul class="queue">
     ${channels.map(item => `<li><a href="/channels/${escape(item.name)}">
-      <span class="row-question">${escape(item.name)}</span>
-      ${item.text ? `<span class="meta preview">${item.sender === 'operator' ? 'You · ' : ''}${escape(item.text)}</span>
-      <span class="meta">${when(item.created_at)}</span>` : '<span class="meta">No messages yet</span>'}
+      <span class="row-head"><strong>${escape(item.name)}</strong>${item.text ? ago(item.created_at) : ''}</span>
+      ${item.text ? `<span class="meta preview">${item.sender === 'operator' ? 'You: ' : ''}${escape(item.text)}</span>` :
+        '<span class="meta">No messages yet</span>'}
     </a></li>`).join('')}
   </ul>` : emptyState('channels', 'A channel appears when an agent registers.')}`;
 }
 
+// As in Messages, a time appears only where the conversation paused.
+const pause = 15 * 60_000;
+
 export function channelFragment(name, { messages, older }) {
   return `${older ? `<p class="older"><a href="/channels/${escape(name)}?before=${older}">Older messages</a></p>` : ''}
   ${messages.length ? `<ol class="thread">
-    ${messages.map(item => `<li class="message ${item.sender === 'operator' ? 'from-you' : ''}">
-      <p class="meta"><strong>${item.sender === 'operator' ? 'You' : escape(name)}</strong> · ${when(item.created_at)}</p>
+    ${messages.map((item, i) => {
+      const stamp = !i || new Date(item.created_at) - new Date(messages[i - 1].created_at) > pause;
+      return `<li class="message ${item.sender === 'operator' ? 'from-you' : ''}">
+      <p class="meta${stamp ? ' stamp' : ' visually-hidden'}"><strong>${item.sender === 'operator' ? 'You' : escape(name)}</strong><span>${localWhen(item.created_at)}</span></p>
       <p class="message-text">${escape(item.text)}</p>
-    </li>`).join('')}
-  </ol>` : '<p class="empty">There are no messages in this channel yet.</p>'}`;
+    </li>`;
+    }).join('')}
+  </ol>` : '<p class="empty">No messages yet.</p>'}`;
 }
 
 export function channelDetail(name, content, revision, csrf, messageId, { before, error, draft } = {}) {
   return page(name + ' · Agent Inbox', `<main class="detail">
-    <header class="nav-bar">${backLink('/channels', 'Back to channels')}</header>
-    <h1 class="channel-title">${escape(name)}</h1>
+    <header class="nav-bar">${backLink('/channels', 'Back to channels')}<h1 class="channel-title">${escape(name)}</h1></header>
     ${before ? `<p class="older"><a href="/channels/${escape(name)}">Latest messages</a></p>` : ''}
     <section class="chat-scroll" tabindex="0" aria-label="Conversation"
       ${before ? '' : `data-queue data-chat data-revision="${escape(revision)}"`}>${content}</section>
@@ -316,9 +360,9 @@ export function channelDetail(name, content, revision, csrf, messageId, { before
       ${csrfField(csrf)}<input type="hidden" name="id" value="${messageId}">
       <label for="message" class="visually-hidden">Message ${escape(name)}</label>
       ${error ? `<p class="error" id="message-error" role="alert">${escape(error)}</p>` : ''}
-      <textarea id="message" name="text" rows="1" required maxlength="4000" placeholder="Message ${escape(name)}"
+      <textarea id="message" name="text" rows="1" required maxlength="4000" placeholder="Message"
         ${error ? 'aria-invalid="true" aria-describedby="message-error" autofocus' : ''}>${escape(draft || '')}</textarea>
-      <button type="submit" class="primary">Send</button>
+      <button type="submit" class="primary send">${icon('send')}<span class="visually-hidden">Send</span></button>
     </form>`}
   </main>`);
 }

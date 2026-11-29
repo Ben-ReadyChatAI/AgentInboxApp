@@ -235,7 +235,7 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
     assert.doesNotMatch(listing, /<img src=x/);
     const empty = await (await fetch(base + '/sessions/codex:empty', { headers: { Cookie } })).text();
     assert.match(empty, /<h2 id="session-conversation">Recent conversation<\/h2>[\s\S]*<p class="empty">No visible reply yet\./);
-    assert.match(empty, /<summary>Summary and session details<\/summary>\s*<div data-session-details>\s*<p>No summary yet\.<\/p>/);
+    assert.match(empty, /Summary and session details[\s\S]*<\/summary>\s*<div data-session-details>\s*<p>No summary yet\.<\/p>/);
     const undated = await (await fetch(base + '/sessions/codex:undated', { headers: { Cookie } })).text();
     assert.match(undated, /<div data-session-details>\s*<p>No summary yet\.<\/p>/);
 
@@ -249,11 +249,11 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
       const page = await (await fetch(base + path, { headers: { Cookie } })).text();
       assert.ok(page.includes(`src="/icons/session-${item.id.split(':')[0]}.png" alt=""`));
       assert.equal(page.includes('class="session-indicator is-busy"'), item.state === 'Busy');
-      assert.match(page, /Latest reply[\s\S]*<dt>Repository<\/dt>/);
+      assert.match(page, /<dt>Repository<\/dt>[\s\S]*Latest reply/);
       assert.match(page, /<dt>Repository<\/dt>\s*<dd>fixture-repo<\/dd>/);
       assert.match(page, /<dt>Session age<\/dt>\s*<dd><time datetime="2026-11-24T12:00:00.000Z"/);
       assert.match(page, /<dt>Last reply<\/dt>\s*<dd><time datetime=/);
-      if (item.summary) assert.match(page, /Latest reply[\s\S]*<div data-session-details>\s*<p>Build changes reviewed &lt;locally&gt;\./);
+      if (item.summary) assert.match(page, /<div data-session-details>\s*<p>Build changes reviewed &lt;locally&gt;\.[\s\S]*Latest reply/);
       else assert.match(page, /<div data-session-details>\s*<p>No summary yet\.<\/p>/);
       assert.doesNotMatch(page, /Check the build and keep the existing behavior\./);
       assert.match(page, /<h3>Last message<\/h3>/);
@@ -271,7 +271,7 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
         method: 'POST', redirect: 'manual', headers,
         body: new URLSearchParams({ csrf: token, nickname: value }),
       });
-      assert.match(page, /<summary[^>]*>Rename<\/summary>/);
+      assert.match(page, /<summary id="rename-session"[^>]*>[\s\S]*?Rename<\/span><\/summary>/);
       assert.equal((await rename(nickname, { Origin: origin })).status, 401);
       assert.equal((await rename(nickname, { Cookie, Origin: 'https://other.example.test' })).status, 403);
       assert.equal((await rename(nickname, { Cookie, Origin: origin }, 'invalid')).status, 403);
@@ -304,7 +304,7 @@ test('Sessions shows the recent conversation, saves nicknames, and routes and de
       assert.equal((await post(csrf)).status, 303);
       assert.equal((await post(csrf, 'Changed content')).status, 409);
       const receipt = await (await fetch(base + result.headers.get('location'), { headers: { Cookie } })).text();
-      assert.match(receipt, item.method === 'hook' ? /Delivery could not be confirmed/ : /· Submitted/);
+      assert.match(receipt, item.method === 'hook' ? /Delivery could not be confirmed/ : /Submitted/);
       assert.equal(receipt.match(/Continue the isolated test\./g)?.length, 1, 'A retried send appears once in the thread');
       assert.ok(receipt.includes(`<h1 class="channel-title">${escapedNickname}</h1>`));
       assert.equal((await rename('')).status, 303);

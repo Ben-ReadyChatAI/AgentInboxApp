@@ -178,6 +178,11 @@ test('dismissing answers a stale question with a best-judgement instruction the 
     assert.equal(app.store.read(answered.id).answer, 'The router logs.');
     assert.throws(() => app.store.dismiss(randomUUID()), { status: 404 });
 
+    const settingsPage = await fetch(url + '/settings', { headers: { Cookie: cookie } });
+    assert.match(await settingsPage.text(), /<form method="post" action="\/logout"/);
+    assert.match(await (await fetch(url + '/settings')).text(), /name="next" value="\/settings"/);
+    assert.doesNotMatch(listing, /action="\/logout"/);
+
     const history = await (await fetch(url + '/?view=answered', { headers: { Cookie: cookie } })).text();
     assert.equal(history.match(/ · Dismissed<\/span>/g).length, 2);
     assert.doesNotMatch(history, /name="dismiss"/);

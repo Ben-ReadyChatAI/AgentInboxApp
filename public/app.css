@@ -74,8 +74,6 @@
   --rim-3: rgba(255, 255, 255, 0.55);
   --edge-tint: rgba(242, 242, 247, 0.86);
   --edge-blur: blur(6px);
-  --ambient-1: rgba(0, 102, 204, 0.1);
-  --ambient-2: rgba(97, 85, 245, 0.08);
 
   /* Content elevation: shadows, never glass. */
   --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 20px rgba(0, 0, 0, 0.04);
@@ -152,7 +150,11 @@
   --thread-min: min(40dvh, 20rem);
   --session-thread-h: min(50dvh, 36rem);
   --compose-max-h: 40dvh;
-  --question-lines: 4;
+  --question-lines: 3;
+  --send: 34px;
+  --check-w: 7px;
+  --check-h: 13px;
+  --leave: 220ms;
   --preview-lines: 2;
   --icon-stroke-strong: 2.25;
 
@@ -164,7 +166,7 @@
   --dur-normal: 200ms;
   --dur-spring: 500ms;
   --dur-spring-bounce: 600ms;
-  --dur-push: 480ms;
+  --dur-push: 380ms;
   --press-delay: 60ms;
   --press-scale: 0.96;
   --press-scale-tab: 0.92;
@@ -212,8 +214,6 @@
     --rim-2: rgba(255, 255, 255, 0.06);
     --rim-3: rgba(255, 255, 255, 0.2);
     --edge-tint: rgba(0, 0, 0, 0.8);
-    --ambient-1: rgba(10, 108, 255, 0.16);
-    --ambient-2: rgba(109, 124, 255, 0.12);
     --card-shadow: none;
     --popover-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
   }
@@ -286,24 +286,14 @@ body {
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
-/* A faint colour field, so the glass has something to refract. */
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(120% 60% at 10% 0%, var(--ambient-1), transparent 60%),
-    radial-gradient(100% 50% at 95% 100%, var(--ambient-2), transparent 62%);
-}
-
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: var(--t-large-title); line-height: var(--lh-large-title); font-weight: var(--w-bold); }
-h2 { font-size: var(--t-title-3); line-height: var(--lh-title-3); font-weight: var(--w-semibold); }
+h2 { font-size: var(--t-subhead); line-height: var(--lh-subhead); font-weight: var(--w-semibold); color: var(--label-2); }
 p + p { margin-block-start: var(--space-2); }
 a { color: var(--tint); text-decoration: none; }
 :focus-visible { outline: var(--focus-ring) solid var(--tint); outline-offset: var(--focus-offset); }
+/* The list takes focus after an instant tab switch so screen readers land on it; it is not a control. */
+[data-queue][tabindex="-1"]:focus { outline: none; }
 time, .count { font-variant-numeric: tabular-nums; }
 .visually-hidden {
   position: absolute;
@@ -412,21 +402,39 @@ main.detail:has(> form.compose) .chat-scroll { flex: 1 1 0; min-block-size: var(
 
 /* ============================================================== Chrome */
 
-.masthead { padding-block: var(--space-6) var(--space-2); view-transition-name: masthead; }
+.masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-5) var(--space-1);
+  view-transition-name: masthead;
+}
 
 .nav-bar {
   position: sticky;
   inset-block-start: calc(env(safe-area-inset-top) + var(--space-2));
   z-index: 30;
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--tap) minmax(0, 1fr) var(--tap);
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-3);
   min-block-size: var(--navbar-h);
   margin-block: var(--space-2) var(--space-3);
   view-transition-name: nav-bar;
 }
-.back {
+/* Compact centred title, as in an iOS navigation bar. */
+.channel-title {
+  grid-column: 2;
+  overflow: hidden;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-semibold);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.round {
   position: relative;
   display: grid;
   place-items: center;
@@ -436,7 +444,7 @@ main.detail:has(> form.compose) .chat-scroll { flex: 1 1 0; min-block-size: var(
   color: var(--label);
   -webkit-touch-callout: none;
 }
-.back .icon { stroke-width: var(--icon-stroke-strong); }
+.round .icon { stroke-width: var(--icon-stroke-strong); }
 
 /* Floating capsule tab bar. Only the selected tab takes the tint, on its icon and label. */
 .tabs {
@@ -463,13 +471,13 @@ main.detail:has(> form.compose) .chat-scroll { flex: 1 1 0; min-block-size: var(
   color: var(--label);
   font-size: var(--t-caption-2);
   line-height: var(--lh-caption-2);
-  font-weight: var(--w-semibold);
+  font-weight: var(--w-medium);
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
 }
 .tabs .icon { inline-size: var(--icon); block-size: var(--icon); }
-.tabs a[aria-current] { color: var(--tint); view-transition-name: tab-selection; }
+.tabs a[aria-current] { color: var(--tint); }
 .tabs a[aria-current] .icon { stroke-width: var(--icon-stroke-strong); }
 .tabs a[aria-current]::before {
   content: '';
@@ -490,37 +498,39 @@ form.compose {
   align-items: end;
   gap: var(--space-2);
   margin-block-start: var(--space-3);
-  padding: var(--space-2);
+  padding: calc((var(--tap) - var(--send)) / 2);
+  padding-inline-start: var(--space-4);
   border-radius: var(--r-compose);
   view-transition-name: bottom-bar;
 }
-form.compose :is(label, p) { grid-column: 1 / -1; padding-inline: var(--space-2); }
+form.compose :is(label, p) { grid-column: 1 / -1; }
 form.compose textarea {
-  margin: 0;
+  min-block-size: var(--send);
   max-block-size: var(--compose-max-h);
-  padding-block: calc((var(--tap) - var(--lh-body) * 1em) / 2);
-  border-radius: calc(var(--tap) / 2);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 var(--hairline) var(--separator);
+  margin: 0;
+  padding: calc((var(--send) - var(--lh-body) * 1em) / 2) 0;
+  border-radius: 0;
+  background: none;
   resize: none;
 }
+form.compose textarea:focus-visible { outline: none; }
+form.compose:focus-within { box-shadow: inset 0 0 0 var(--focus-ring) var(--tint), var(--glass-shadow); }
 @supports (field-sizing: content) {
   form.compose textarea { field-sizing: content; }
 }
-@supports not (field-sizing: content) {
-  form.compose textarea { min-block-size: calc(var(--tap) * 1.5); }
+.send {
+  display: grid;
+  place-items: center;
+  inline-size: var(--send);
+  min-block-size: var(--send);
+  block-size: var(--send);
+  padding: 0;
 }
-form.compose button { min-inline-size: var(--tap); }
+.send .icon { inline-size: calc(var(--icon) * 0.8); block-size: calc(var(--icon) * 0.8); stroke-width: var(--icon-stroke-strong); }
 p.compose { margin-block-start: var(--space-3); text-align: center; font-size: var(--t-footnote); }
 
 /* Rename opens as a glass popover anchored to its button. */
-.session-rename summary {
-  position: relative;
-  padding-inline: var(--space-4);
-  border-radius: var(--r-pill);
-  color: var(--label);
-  font-weight: var(--w-semibold);
-}
+.session-rename { grid-column: 3; }
 .session-rename form {
   position: absolute;
   inset-inline: 0;
@@ -548,26 +558,33 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
   text-align: center;
 }
 
-/* ============================================================== Lists */
-
-[data-queue] > h2, .settings > h2, #session-conversation {
+/* Undo sits above the tab bar for a few seconds after a dismissal. */
+.undo.toast {
+  inset-block: auto calc(max(var(--space-3), env(safe-area-inset-bottom)) + var(--tabbar-h) + var(--space-3));
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-5);
+  border-radius: var(--r-pill);
+  color: var(--label);
+  font-weight: var(--w-regular);
+  text-align: start;
+}
+.undo.toast button { background: none; }
+
+/* ============================================================== Lists */
+
+[data-queue] > h2, .settings > h2, form label, legend {
+  display: flex;
+  align-items: baseline;
   gap: var(--space-2);
-  margin-block: var(--space-6) var(--space-2);
+  margin-block: var(--space-5) var(--space-2);
   padding-inline: var(--space-4);
 }
-.count {
-  min-inline-size: calc(var(--t-subhead) * 1.6);
-  padding: 0 var(--space-2);
-  border-radius: var(--r-pill);
-  background: var(--fill);
-  color: var(--label-2);
-  font-family: var(--font-rounded);
-  font-size: var(--t-subhead);
-  line-height: var(--lh-subhead);
-  text-align: center;
-}
+#session-conversation { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+.count { font-weight: var(--w-regular); }
+.count:empty { display: none; }
 
 /* Inset grouped list: rounded card, rows inside, hairlines inset past the leading content. */
 .queue, .group {
@@ -580,6 +597,7 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
   overflow: clip;
 }
 .queue li { position: relative; background: var(--surface); }
+.queue:not(:has(> li:not([hidden]))) { display: none; }
 .queue li + li::before {
   content: '';
   position: absolute;
@@ -592,7 +610,7 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
 .queue li + li:has(> .session-row)::before { inset-inline-start: calc(var(--space-4) + var(--tile) + var(--space-3)); }
 .queue a {
   display: grid;
-  gap: var(--space-1);
+  gap: 2px;
   min-block-size: var(--tap);
   padding: var(--space-3) var(--space-4);
   color: inherit;
@@ -601,20 +619,34 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
 /* Rows highlight on touch-down after a beat, so a scroll that starts on a row does not flash it. */
 .queue a:active { background: var(--fill-press); transition: background-color 0s var(--press-delay); }
 .queue a:focus-visible { outline-offset: calc(-1 * var(--focus-ring) - 1px); border-radius: var(--r-card); }
-.row-question { font-weight: var(--w-semibold); white-space: pre-line; }
+/* Who and when on the first line, as in Mail: name, a compact age, and a chevron. */
+.row-head { display: flex; align-items: baseline; gap: var(--space-2); }
+.row-head > :first-child { flex: 1; min-inline-size: 0; font-weight: var(--w-semibold); }
+.row-head time { flex: none; color: var(--label-2); font-size: var(--t-subhead); }
+.row-head::after {
+  content: '';
+  flex: none;
+  align-self: center;
+  inline-size: var(--chevron);
+  block-size: var(--chevron);
+  border: solid var(--label-3);
+  border-width: 0 var(--chevron-stroke) var(--chevron-stroke) 0;
+  transform: rotate(-45deg);
+}
+.queue .meta { font-size: var(--t-footnote); line-height: var(--lh-footnote); }
+.queue .meta.preview { font-size: var(--t-subhead); line-height: var(--lh-subhead); }
 .queue [href^="/questions/"] .row-question {
   display: -webkit-box;
   -webkit-line-clamp: var(--question-lines);
   -webkit-box-orient: vertical;
   overflow: hidden;
-  font-weight: var(--w-regular);
+  font-size: var(--t-subhead);
+  line-height: var(--lh-subhead);
 }
+.row-answer { color: var(--tint); }
 
 /* Pending rows: swipe left to dismiss. app.js moves the row; the red action is revealed behind it. */
 .queue li:has(> .dismiss) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
   touch-action: pan-y pinch-zoom;
   transition: transform var(--dur-spring-bounce) var(--spring-bounce);
 }
@@ -633,23 +665,31 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
   font-weight: var(--w-semibold);
 }
 .queue .is-dragging { transition: none; }
-.queue li a { transition: opacity var(--dur-normal) var(--ease-out); }
-.queue .is-dismissing a { opacity: var(--dismissing-opacity); }
-.queue .dismiss { margin: 0; padding-inline-end: var(--space-4); }
+.queue li.is-leaving { transition: transform var(--leave) var(--ease-out); }
+/* The swipe is the touch path. The button stays for keyboards, pointers and screen readers. */
+.queue .dismiss { position: absolute; inset-block-end: var(--space-2); inset-inline-end: var(--space-3); margin: 0; }
 .queue .dismiss button {
-  position: relative;
   min-block-size: var(--chip);
   padding: 0 var(--space-3);
-  font-size: var(--t-subhead);
+  background: var(--surface-2);
+  font-size: var(--t-footnote);
+  opacity: 0;
+  pointer-events: none;
 }
-/* The chip looks small but keeps a 44pt touch target. */
-.queue .dismiss button::before { content: ''; position: absolute; inset: calc((var(--chip) - var(--tap)) / 2) calc(-1 * var(--space-1)); }
-.queue .is-dismissing .dismiss button { background: var(--tint-fill); color: var(--on-tint); }
+.queue .dismiss button:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: hover) and (pointer: fine) {
+  .queue li:hover .dismiss button { opacity: 1; pointer-events: auto; }
+}
 
 /* Session rows. Provider logos sit on a light tile so dark logos survive dark mode. */
-.queue .session-row { grid-template-columns: var(--tile) minmax(0, 1fr) var(--indicator); column-gap: var(--space-3); }
-.session-row .meta { grid-column: 2 / -1; }
-.session-row .session-icon { grid-row: 1 / 4; }
+.queue .session-row { grid-template-columns: var(--tile) minmax(0, 1fr); column-gap: var(--space-3); }
+.session-row > :not(.session-icon) { grid-column: 2; }
+.session-row .session-icon { grid-row: 1 / span 3; margin-block-start: 2px; }
+.session-row .row-head { align-items: start; }
+.session-row .row-head::after { margin-block-start: var(--space-2); align-self: start; }
+.session-row .session-indicator:not(.is-busy) { display: none; }
+.session-row .session-indicator { margin-block-start: var(--space-1); }
+.session-icon { grid-row: 1 / 4; }
 .session-icon {
   inline-size: var(--tile);
   block-size: var(--tile);
@@ -688,9 +728,6 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
   justify-items: center;
   gap: var(--space-3);
   padding: var(--space-10) var(--space-6);
-  border-radius: var(--r-card);
-  background: var(--surface);
-  box-shadow: var(--card-shadow);
   text-align: center;
 }
 .empty-icon { inline-size: var(--empty-icon); block-size: var(--empty-icon); color: var(--label-3); }
@@ -698,11 +735,12 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
 .thread ~ .empty, .chat-scroll > .empty, .session-thread > .empty { padding-block: var(--space-8); }
 
 /* Settings: notifications, install help and sign out as grouped rows. */
-.settings { margin-block-start: var(--space-8); }
+.settings .group + .group { margin-block-start: var(--space-5); }
 .group { padding-inline: var(--space-4); }
 .group > p.meta, .install-steps { padding-block: var(--space-3); }
 .group > #notifications:not([hidden]) + #notification-status { padding-block-start: 0; }
 .group > #notification-status:empty { display: none; }
+.install-group:not(:has(.install > :not([hidden]))) { display: none; }
 .group button {
   display: flex;
   align-items: center;
@@ -713,9 +751,7 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
   font-weight: var(--w-regular);
   text-align: start;
 }
-.group .install:has(> :not([hidden])) { border-block-start: var(--hairline) solid var(--separator); }
 .install #install-app:not([hidden]) + details { border-block-start: var(--hairline) solid var(--separator); }
-.sign-out { margin-block-start: var(--space-6); }
 .sign-out button { justify-content: center; color: var(--red); }
 .install-steps { color: var(--label-2); font-size: var(--t-subhead); }
 .install-steps strong { color: var(--label); font-weight: var(--w-semibold); }
@@ -750,18 +786,19 @@ details[open] > summary:not(.glass)::after { transform: rotate(45deg); }
 
 /* ============================================================== Cards and forms */
 
-.answer-form, .answer, .session-details, .sign-in form {
+.answer, .session-details, .sign-in form {
   padding: var(--space-4);
   border-radius: var(--r-card);
   background: var(--surface);
   box-shadow: var(--card-shadow);
 }
-.question-page > .meta { margin-block: var(--space-2) var(--space-2); }
-.question { font-size: var(--t-title-2); line-height: var(--lh-title-2); font-weight: var(--w-semibold); white-space: pre-wrap; }
-.channel-link { margin-block: var(--space-3) var(--space-5); font-size: var(--t-subhead); }
-.channel-title { margin-block: var(--space-1) var(--space-2); font-size: var(--t-title-1); line-height: var(--lh-title-1); }
+.question-page > .meta { margin-block: var(--space-2); font-size: var(--t-footnote); }
+.question { font-size: var(--t-title-2); line-height: var(--lh-title-2); font-weight: var(--w-bold); white-space: pre-wrap; }
+.question-more { margin-block-start: var(--space-3); color: var(--label-2); white-space: pre-wrap; }
+.answer { margin-block-start: var(--space-6); }
 .answer h2 { margin-block-end: var(--space-2); }
 .reply { white-space: pre-wrap; margin-block: var(--space-2); }
+.footnote { margin-block-start: var(--space-1); padding-inline: var(--space-4); font-size: var(--t-footnote); line-height: var(--lh-footnote); text-align: center; }
 
 button, input, textarea { font: inherit; color: inherit; }
 button {
@@ -779,9 +816,12 @@ button {
 button:disabled { opacity: var(--dismissing-opacity); cursor: wait; }
 .primary { background: var(--tint-fill); color: var(--on-tint); }
 :is(.answer-form, .sign-in form) .primary, .question-page > .dismiss button { inline-size: 100%; min-block-size: var(--button-tall); }
-.question-page > .dismiss { margin-block-start: var(--space-3); }
+.answer-form .primary { margin-block-start: var(--space-5); }
+.question-page > .dismiss { margin-block-start: var(--space-2); }
+.question-page > .dismiss button { background: none; font-weight: var(--w-regular); }
 
-form label, legend { display: block; font-size: var(--t-subhead); font-weight: var(--w-semibold); }
+form label, legend { font-size: var(--t-subhead); font-weight: var(--w-semibold); color: var(--label-2); }
+.sign-in form label { margin-block-start: 0; padding-inline: 0; }
 textarea, input[type="password"], input[type="text"] {
   display: block;
   inline-size: 100%;
@@ -795,17 +835,48 @@ textarea, input[type="password"], input[type="text"] {
   line-height: var(--lh-body);
 }
 textarea { resize: vertical; }
+/* In a grouped card the card is the field. */
+.group > textarea { margin: 0; padding-inline: 0; border-radius: 0; background: none; resize: none; }
+.group > textarea:focus-visible { outline: none; }
+.group:has(> textarea:focus-visible) { box-shadow: 0 0 0 var(--focus-ring) var(--tint); }
+.group > textarea + .choice { border-block-start: var(--hairline) solid var(--separator); }
 ::placeholder { color: var(--label-2); }
 [aria-invalid="true"] { box-shadow: inset 0 0 0 var(--contrast-border) var(--red); }
 
-fieldset { margin: 0 0 var(--space-4); padding: 0; border: 0; }
-legend { margin-block-end: var(--space-1); padding: 0; }
-.choice { display: flex; align-items: center; gap: var(--space-3); }
-fieldset .choice + .choice { border-block-start: var(--hairline) solid var(--separator); }
-.choice label { flex: 1; min-block-size: var(--tap); padding-block: var(--space-3); font-size: var(--t-body); font-weight: var(--w-regular); cursor: pointer; }
-.choice:has(> [switch]) { margin-block-end: var(--space-4); }
+fieldset { margin: 0; padding: 0; border: 0; }
+legend { inline-size: 100%; }
+.choice { position: relative; display: flex; align-items: center; gap: var(--space-3); }
+.choice + .choice { border-block-start: var(--hairline) solid var(--separator); }
+.choice label {
+  display: block;
+  flex: 1;
+  min-block-size: var(--tap);
+  margin: 0;
+  padding: var(--space-3) 0;
+  color: var(--label);
+  font-size: var(--t-body);
+  font-weight: var(--w-regular);
+  cursor: pointer;
+}
+/* A selection list, as in iOS: the chosen row carries a tinted check on its trailing edge. */
+input[type="radio"] {
+  order: 1;
+  flex: none;
+  inline-size: var(--check-w);
+  block-size: var(--check-h);
+  margin: 0 var(--space-2) var(--space-1);
+  -webkit-appearance: none;
+  appearance: none;
+  border: solid transparent;
+  border-width: 0 var(--focus-ring) var(--focus-ring) 0;
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+input[type="radio"]:checked { border-color: var(--tint); }
+input[type="radio"]:focus-visible { outline: none; }
+.choice:has(> input[type="radio"]:focus-visible) { outline: var(--focus-ring) solid var(--tint); outline-offset: calc(-1 * var(--focus-ring)); border-radius: var(--r-field); }
 .choice:has(> [switch]) label { order: -1; }
-input[type="radio"], input[type="checkbox"]:not([switch]) {
+input[type="checkbox"]:not([switch]) {
   flex: none;
   inline-size: calc(var(--icon) * 0.9);
   block-size: calc(var(--icon) * 0.9);
@@ -837,6 +908,11 @@ input[switch] { flex: none; margin: 0; }
 .message { display: grid; justify-items: start; gap: var(--space-1); }
 .message.from-you { justify-items: end; }
 .message > .meta { padding-inline: var(--space-3); font-size: var(--t-caption-1); line-height: var(--lh-caption-1); }
+/* Sides and colour already say who is speaking; the name stays for screen readers. */
+.message > .meta strong { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
+.message > .meta.stamp { justify-self: center; margin-block: var(--space-2) var(--space-1); }
+.message > .meta:has(> span:empty) { display: none; }
+.session-thread .from-you > .meta { order: 1; }
 .message-text, .message .markdown {
   max-inline-size: var(--bubble-max);
   margin: 0;
@@ -854,11 +930,12 @@ input[switch] { flex: none; margin: 0; }
   color: var(--on-tint);
 }
 
-.session-status { display: flex; align-items: center; gap: var(--space-3); margin-block: var(--space-1) var(--space-2); }
+.session-status { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-inline-size: 0; color: var(--label); }
 .session-status :is(.session-icon, .session-indicator) { flex: none; }
-.session-status .session-indicator { margin-block: 0; margin-inline-start: auto; }
-.session-details { margin-block-start: var(--space-4); padding-block: 0; }
-.session-details summary { color: var(--label); font-weight: var(--w-semibold); }
+.session-status .session-indicator { margin: 0; }
+.session-status .session-indicator:not(.is-busy) { display: none; }
+.session-details { padding-block: 0; }
+.session-details summary { min-block-size: calc(var(--tile) + var(--space-5)); }
 .session-details [data-session-details] { padding-block-end: var(--space-4); }
 .session-details [data-session-details] > p { margin-block-end: var(--space-3); color: var(--label-2); }
 .session-facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: 0; }
@@ -910,18 +987,18 @@ input[switch] { flex: none; margin: 0; }
 /* ============================================================== Motion */
 
 /* Every control answers on touch-down: a quick press-in, and a spring back on release. */
-:is(button, summary, .back, .tabs a, .channel-link a, .older a) {
+:is(button, summary, .round, .tabs a, .older a) {
   touch-action: manipulation;
   transition: transform var(--dur-spring) var(--spring), opacity var(--dur-spring) var(--spring);
 }
 a, label, input, textarea { touch-action: manipulation; }
-:is(button, summary, .back):active:not(:disabled) {
+:is(button, summary, .round):active:not(:disabled) {
   transform: scale(var(--press-scale));
   opacity: var(--press-opacity);
   transition-duration: 0s;
 }
 .tabs a:active { transform: scale(var(--press-scale-tab)); transition-duration: 0s; }
-:is(.channel-link a, .older a, .markdown a):active { opacity: var(--press-opacity); transition-duration: 0s; }
+:is(.older a, .markdown a):active { opacity: var(--press-opacity); transition-duration: 0s; }
 
 @media (prefers-reduced-motion: no-preference) {
   .session-rename[open] form { animation: popover-in var(--dur-spring) var(--spring); }
@@ -949,6 +1026,6 @@ a, label, input, textarea { touch-action: manipulation; }
 /* Reduce Motion: no slides, springs or scale; state still changes, with plain fades where they help. */
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
-  :is(button, summary, .back, .tabs a):active { transform: none; }
+  :is(button, summary, .round, .tabs a):active { transform: none; }
   ::view-transition-group(*) { animation: none; }
 }
