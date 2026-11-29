@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
 import { createApp } from './server.mjs';
-import { deliverPush, telegramReply } from './notifications.mjs';
+import { deliverPush, telegramReply, watchSessions } from './notifications.mjs';
 import { dismissal, openStore } from './store.mjs';
 
 const run = promisify(execFile);
@@ -230,6 +231,75 @@ test('push jobs route to the exact question or agent channel without message tex
   }
 });
 
+test('session pushes name the session when a turn finishes or needs input, and stay quiet otherwise', async () => {
+  const store = openStore(':memory:');
+  const controller = new AbortController();
+  const device = { endpoint: 'https://fcm.googleapis.com/fcm/send/device', keys: { p256dh: 'x'.repeat(87), auth: 'y'.repeat(22) } };
+  const row = (id, state, finishedAt, provider = 'Claude Code') => ({ id, state, finishedAt, provider, title: 'Title of ' + id });
+  const steps = [
+    // First sight: nothing, even for a finished turn or a waiting session.
+    [row('claude:a', 'Busy', null), row('claude:b', 'Idle', 100), row('codex:c', 'Waiting', 5, 'Codex'),
+      row('opencode:d', 'Busy', undefined, 'OpenCode'), row('claude:w', 'Busy', 7), row('claude:old', 'Busy', undefined)],
+    [row('claude:a', 'Idle', 200), row('claude:b', 'Idle', 100), row('codex:c', 'Idle', 5, 'Codex'),
+      row('opencode:d', 'Idle', undefined, 'OpenCode'), row('claude:w', 'Waiting', 7), row('claude:old', 'Busy', 50)],
+    // The bridge state dips to Idle mid-turn but finishedAt holds, an older marker reappears, a session vanishes.
+    [row('claude:b', 'Busy', 90), row('codex:c', 'Busy', 5, 'Codex'), row('claude:w', 'Idle', 7), row('claude:old', 'Idle', 50)],
+    [row('claude:b', 'Idle', 100), row('codex:c', 'Idle', 5, 'Codex'), row('claude:w', 'Busy', 7)],
+    new Error('bridge restarted'),
+    [row('claude:a', 'Idle', 300), row('claude:w', 'Waiting', 7)],
+  ];
+  try {
+    store.subscribe(device);
+    store.renameSession('claude:a', 'Inbox pushes');
+    await assert.rejects(watchSessions(store, async () => {
+      const step = steps.shift();
+      if (!steps.length) controller.abort();
+      if (step instanceof Error) throw step;
+      return { sessions: step };
+    }, controller.signal, 0), { name: 'AbortError' });
+    assert.deepEqual(store.deliveries().map(job => [job.target, job.body]).sort(), [
+      ['/sessions/claude:a', 'Claude Code session “Inbox pushes” finished its latest task'],
+      ['/sessions/claude:w', 'Claude Code session “Title of claude:w” needs your input'],
+      ['/sessions/opencode:d', 'OpenCode session “Title of opencode:d” finished its latest task'],
+    ]);
+    const sent = [];
+    const delivery = new AbortController();
+    await assert.rejects(deliverPush(store, {}, delivery.signal, async (subscription, payload) => {
+      sent.push(JSON.parse(payload));
+      if (sent.length === 3) delivery.abort();
+    }), { name: 'AbortError' });
+    assert.deepEqual(sent.find(payload => payload.path === '/sessions/claude:a'),
+      { path: '/sessions/claude:a', body: 'Claude Code session “Inbox pushes” finished its latest task' });
+    assert.equal(store.deliveries().length, 0);
+  } finally {
+    store.close();
+  }
+});
+
+test('an existing database gains push text without losing queued jobs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agent-inbox-migrate-'));
+  const path = join(dir, 'old.sqlite');
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE subscriptions (endpoint TEXT PRIMARY KEY, subscription TEXT NOT NULL);
+    CREATE TABLE push_jobs (id TEXT NOT NULL, target TEXT NOT NULL,
+      endpoint TEXT NOT NULL REFERENCES subscriptions(endpoint) ON DELETE CASCADE,
+      next_try INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (id, target, endpoint));
+    INSERT INTO subscriptions VALUES ('e', '{}');
+    INSERT INTO push_jobs (id, target, endpoint) VALUES ('q', '/channels/writer', 'e');`);
+  old.close();
+  for (let open = 0; open < 2; open++) {
+    const store = openStore(path);
+    try {
+      if (!open) store.notify('/sessions/claude:a', 'Done');
+      assert.deepEqual(store.deliveries().map(job => [job.target, job.body]).sort(),
+        [['/channels/writer', null], ['/sessions/claude:a', 'Done']]);
+    } finally {
+      store.close();
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('a service worker notification click opens the matching question', async () => {
   const handlers = new Map();
   let notification;
@@ -248,6 +318,18 @@ test('a service worker notification click opens the matching question', async ()
     notification: { ...notification, close() {} }, waitUntil: resolve,
   }));
   assert.equal(opened, self.location.origin + '/questions/' + id);
+  assert.equal(notification.body, 'An agent is waiting for your answer.');
+
+  const session = '/sessions/claude:' + id;
+  const body = 'Claude Code session “Inbox pushes” finished its latest task';
+  await new Promise(resolve => handlers.get('push')({ data: { json: () => ({ path: session, body }) }, waitUntil: resolve }));
+  assert.deepEqual([notification.body, notification.tag, notification.renotify], [body, session, true]);
+  await new Promise(resolve => handlers.get('notificationclick')({
+    notification: { ...notification, close() {} }, waitUntil: resolve,
+  }));
+  assert.equal(opened, self.location.origin + session);
+  await new Promise(resolve => handlers.get('push')({ data: { json: () => ({ path: '/sessions/../settings' }) }, waitUntil: resolve }));
+  assert.deepEqual([notification.data.path, notification.renotify], ['/', false]);
 });
 
 test('registered CLI agents independently send, read, and resume their conversation after restart', async () => {

@@ -106,18 +106,21 @@ function codexContext(root, path, preview) {
   const replies = [];
   let request = '';
   let summary = '';
+  let finishedAt;
   for (const entry of transcriptEntries(root, path)) {
     const item = entry.payload;
     if (!item) continue;
     if (entry.type === 'compacted') summary ||= contextText(item.message);
     if (entry.type === 'event_msg') {
       if (item.type === 'agent_message') rememberReply(replies, item.message, entry.timestamp);
+      // An interrupted turn ends with turn_aborted instead, so it never counts as finished.
+      if (item.type === 'task_complete') finishedAt ??= Date.parse(entry.timestamp);
     }
     if (entry.type === 'response_item' && item.type === 'message') {
       if (item.role === 'assistant') rememberReply(replies, messageText(item.content, 'output_text'), entry.timestamp);
     }
     request ||= codexRequest(entry);
-    if (replies.length === replyHistoryLimit && request && summary) break;
+    if (replies.length === replyHistoryLimit && request && summary && finishedAt) break;
   }
   let topic = requestText(preview);
   if (!topic && !summary) {
@@ -126,7 +129,7 @@ function codexContext(root, path, preview) {
       if (topic) break;
     }
   }
-  return { ...recentReplies(replies), request, summary, topic };
+  return { ...recentReplies(replies), request, summary, topic, finishedAt: finishedAt || null };
 }
 
 function claudeRequest(entry) {
@@ -144,8 +147,11 @@ function claudeContext(root, record) {
   let summary = '';
   let savedTitle = '';
   let generatedTitle = '';
+  let finishedAt;
   for (const entry of transcriptEntries(root, file)) {
     if (entry.isSidechain) continue;
+    // One turn_duration per finished turn. end_turn repeats per content block, and an interrupt writes neither.
+    if (entry.type === 'system' && entry.subtype === 'turn_duration') finishedAt ??= Date.parse(entry.timestamp);
     if (entry.type === 'custom-title') savedTitle ||= text(entry.customTitle, 200);
     if (entry.type === 'ai-title') generatedTitle ||= text(entry.aiTitle, 200);
     if (entry.type === 'summary') summary ||= contextText(entry.summary);
@@ -158,7 +164,7 @@ function claudeContext(root, record) {
     }
     request ||= claudeRequest(entry);
     if (entry.type === 'assistant') rememberReply(replies, messageText(entry.message?.content), entry.timestamp);
-    if (replies.length === replyHistoryLimit && request && summary && savedTitle && generatedTitle) break;
+    if (replies.length === replyHistoryLimit && request && summary && savedTitle && generatedTitle && finishedAt) break;
   }
   const explicitTitle = record.nameSource === 'user' ? record.name : '';
   const nativeTitle = explicitTitle || savedTitle ||
@@ -170,7 +176,10 @@ function claudeContext(root, record) {
       if (topic) break;
     }
   }
-  return { title: text(nativeTitle, 200) || titleOf('', record.cwd), ...recentReplies(replies), request, summary, topic };
+  return {
+    title: text(nativeTitle, 200) || titleOf('', record.cwd), ...recentReplies(replies), request, summary, topic,
+    finishedAt: finishedAt || null,
+  };
 }
 
 async function withCodex(socket, codexHome, work) {

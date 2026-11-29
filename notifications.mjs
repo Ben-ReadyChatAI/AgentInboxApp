@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { sendNotification } from 'web-push';
+import { sessionIdPattern } from './sessions.mjs';
 import { fail, idPattern } from './store.mjs';
 
 export function subscriptionFrom(value) {
@@ -25,7 +26,7 @@ export async function deliverPush(store, vapidDetails, signal, send = sendNotifi
   while (!signal.aborted) {
     await Promise.all(store.deliveries().map(async job => {
       try {
-        await send(JSON.parse(job.subscription), JSON.stringify({ path: job.target }), {
+        await send(JSON.parse(job.subscription), JSON.stringify({ path: job.target, body: job.body ?? undefined }), {
           vapidDetails, TTL: 3600, urgency: 'high', timeout: 8000,
         });
         store.complete(job);
@@ -39,6 +40,38 @@ export async function deliverPush(store, vapidDetails, signal, send = sendNotifi
       }
     }));
     await delay(1500, undefined, { signal });
+  }
+}
+
+// Bridge rows carry finishedAt (latest finished turn) for Claude Code and Codex; others fall back to Busy -> Idle.
+export async function watchSessions(store, list, signal, interval = 5000) {
+  let seen = new Map();
+  let healthy = true;
+  while (!signal.aborted) {
+    try {
+      const next = new Map();
+      for (const item of (await list()).sessions) {
+        if (!sessionIdPattern.test(item?.id || '')) continue;
+        const before = seen.get(item.id);
+        const finishedAt = item.finishedAt === undefined ? undefined : Math.max(Number(item.finishedAt) || 0, before?.finishedAt ?? 0);
+        next.set(item.id, { state: item.state, finishedAt });
+        if (!before) continue;
+        const finished = finishedAt === undefined || before.finishedAt === undefined ?
+          before.state === 'Busy' && item.state === 'Idle' : finishedAt > before.finishedAt;
+        const event = finished ? 'finished its latest task' :
+          before.state === 'Busy' && item.state === 'Waiting' ? 'needs your input' : '';
+        const name = store.sessionNickname(item.id) || item.title || 'Untitled session';
+        if (event) store.notify('/sessions/' + item.id, `${item.provider} session “${name}” ${event}`);
+      }
+      seen = next;
+      healthy = true;
+    } catch (error) {
+      // Forget every state so a bridge restart is first sight again, not a burst of stale transitions.
+      seen = new Map();
+      if (healthy && !signal.aborted) console.error('Session watch failed:', error.status || error.code || 'bridge unavailable');
+      healthy = false;
+    }
+    await delay(interval, undefined, { signal });
   }
 }
 

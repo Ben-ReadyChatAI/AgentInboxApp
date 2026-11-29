@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -83,6 +84,10 @@ export function openStore(path) {
       DELETE FROM push_jobs WHERE id = NEW.id AND target = '/questions/' || NEW.id;
     END;
   `);
+  // Older databases predate notification text; a null body keeps the generic lock-screen text.
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('push_jobs') WHERE name = 'body'").get()) {
+    db.exec('ALTER TABLE push_jobs ADD COLUMN body TEXT');
+  }
   const read = db.prepare('SELECT * FROM questions WHERE id = ?');
   const insert = db.prepare(`INSERT INTO questions (id, agent, run_id, prompt, choices, created_at)
     VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`);
@@ -98,6 +103,7 @@ export function openStore(path) {
   const unsubscribe = db.prepare('DELETE FROM subscriptions WHERE endpoint = ?');
   const delivery = db.prepare(`SELECT d.*, s.subscription FROM push_jobs d JOIN subscriptions s USING (endpoint)
     WHERE next_try <= ? ORDER BY next_try LIMIT 8`);
+  const notify = db.prepare('INSERT INTO push_jobs (id, target, endpoint, body) SELECT ?, ?, endpoint, ? FROM subscriptions');
   const complete = db.prepare('DELETE FROM push_jobs WHERE id = ? AND target = ? AND endpoint = ?');
   const reschedule = db.prepare(`UPDATE push_jobs SET attempts = attempts + 1, next_try = ?
     WHERE id = ? AND target = ? AND endpoint = ?`);
@@ -200,6 +206,7 @@ export function openStore(path) {
     markSent: id => markSent.run(new Date().toISOString(), id),
     subscribe: value => subscribe.run(value.endpoint, JSON.stringify(value)),
     unsubscribe: endpoint => unsubscribe.run(endpoint),
+    notify: (target, body) => notify.run(randomUUID(), target, body),
     deliveries: () => delivery.all(Date.now()),
     complete: job => complete.run(job.id, job.target, job.endpoint),
     retry: job => reschedule.run(Date.now() + 10_000 * 2 ** job.attempts, job.id, job.target, job.endpoint),
