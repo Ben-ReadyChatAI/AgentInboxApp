@@ -348,8 +348,114 @@ if (queue) {
 const sessionCompose = document.querySelector('[data-session-compose]');
 if (sessionCompose) {
   const send = sessionCompose.querySelector('button[type="submit"]');
-  sessionCompose.addEventListener('submit', () => { send.disabled = true; });
+  const field = sessionCompose.querySelector('textarea');
+  const attach = sessionCompose.querySelector('[data-attach]');
+  const picker = sessionCompose.querySelector('[data-attach-input]');
+  const list = sessionCompose.querySelector('[data-attachments]');
+  const note = sessionCompose.querySelector('[data-attach-status]');
+  const template = sessionCompose.querySelector('[data-attachment]');
+  // Keep in step with sessionImageLimit and sessionUploadLimit on the server.
+  const limit = 4;
+  // Form encoding grows base64 by about 6%, so the raw data URLs must stay under 11 MB.
+  const budget = 11 * 1024 * 1024;
+  let pending = Promise.resolve();
+  const say = text => { note.textContent = text; note.hidden = !text; };
+  const sync = () => {
+    list.hidden = !list.children.length;
+    field.required = !list.children.length;
+    attach.disabled = list.children.length >= limit;
+  };
+  // Phone photos are shrunk to at most 2048 px and re-encoded as JPEG, which also drops their metadata.
+  async function shrink(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const scale = Math.min(1, 2048 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(image.naturalWidth * scale);
+      canvas.height = Math.round(image.naturalHeight * scale);
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+      if (!blob) throw new Error('Encoding failed');
+      return blob;
+    } finally { URL.revokeObjectURL(url); }
+  }
+  const dataUrl = blob => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+  async function add(files) {
+    say('');
+    for (const file of files) {
+      if (list.children.length >= limit) { say(`You can send up to ${limit} photos at a time.`); break; }
+      try {
+        const blob = await shrink(file);
+        const item = template.content.firstElementChild.cloneNode(true);
+        const preview = URL.createObjectURL(blob);
+        item.querySelector('img').src = preview;
+        item.querySelector('input').value = await dataUrl(blob);
+        item.querySelector('.remove').addEventListener('click', () => {
+          URL.revokeObjectURL(preview);
+          item.remove();
+          say('');
+          sync();
+          field.focus();
+        });
+        list.append(item);
+        sync();
+      } catch { say('That photo could not be read. Try another one.'); }
+    }
+  }
+  // Photos are added one batch at a time, so the count limit holds and Send waits for them.
+  const queueFiles = files => {
+    const images = [...files].filter(file => file.type.startsWith('image/'));
+    if (!images.length) return;
+    send.disabled = true;
+    pending = pending.then(() => add(images)).finally(() => { send.disabled = false; });
+  };
+  attach.hidden = false;
+  attach.addEventListener('click', () => picker.click());
+  picker.addEventListener('change', () => {
+    queueFiles(picker.files);
+    picker.value = '';
+  });
+  field.addEventListener('paste', event => {
+    const files = [...event.clipboardData?.files || []].filter(file => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    queueFiles(files);
+  });
+  sessionCompose.addEventListener('submit', event => {
+    const size = [...list.querySelectorAll('input')].reduce((total, input) => total + input.value.length, field.value.length);
+    if (size > budget) {
+      event.preventDefault();
+      return say('These photos are too large to send together. Remove one and try again.');
+    }
+    send.disabled = true;
+  });
   window.addEventListener('pageshow', () => { send.disabled = false; });
+}
+
+// Tapping a session image opens it full size over the page; without script the link opens the image itself.
+const lightbox = document.querySelector('[data-lightbox]');
+if (lightbox?.showModal) {
+  document.addEventListener('click', event => {
+    const link = event.target.closest?.('a.session-image');
+    if (!link) return;
+    event.preventDefault();
+    const image = lightbox.querySelector('img');
+    image.src = link.href;
+    image.alt = link.querySelector('img')?.alt || '';
+    lightbox.showModal();
+  });
+  lightbox.addEventListener('click', event => { if (!event.target.closest('button')) lightbox.close(); });
 }
 
 const notifications = document.querySelector('#notifications');

@@ -152,6 +152,11 @@
   --compose-max-h: 40dvh;
   --question-lines: 3;
   --send: 34px;
+  --thumb: 64px;
+  --thumb-sent: 96px;
+  --reply-image: 18rem;
+  --remove: 24px;
+  --lightbox: rgba(0, 0, 0, 0.92);
   --check-w: 7px;
   --check-h: 13px;
   --leave: 220ms;
@@ -504,7 +509,41 @@ form.compose {
   border-radius: var(--r-compose);
   view-transition-name: bottom-bar;
 }
-form.compose :is(label, p) { grid-column: 1 / -1; }
+form.compose :is(label, p, .attachments) { grid-column: 1 / -1; }
+/* With script running, a photo button sits at the start of the capsule, mirroring Send at the end. */
+form.compose:has(> .attach:not([hidden])) {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding-inline-start: calc((var(--tap) - var(--send)) / 2);
+}
+.attach {
+  display: grid;
+  place-items: center;
+  inline-size: var(--send);
+  min-block-size: var(--send);
+  block-size: var(--send);
+  padding: 0;
+  color: var(--label-2);
+}
+.attach .icon { inline-size: calc(var(--icon) * 0.8); block-size: calc(var(--icon) * 0.8); }
+.attachments { display: flex; gap: var(--space-3); margin: 0; padding: var(--space-2) var(--space-2) 0; list-style: none; overflow-x: auto; }
+.attachments li { position: relative; flex: none; }
+.attachments img { display: block; inline-size: var(--thumb); block-size: var(--thumb); object-fit: cover; border-radius: var(--r-tile); }
+.attachments .remove {
+  position: absolute;
+  inset-block-start: calc(var(--remove) / -3);
+  inset-inline-end: calc(var(--remove) / -3);
+  display: grid;
+  place-items: center;
+  inline-size: var(--remove);
+  min-block-size: var(--remove);
+  block-size: var(--remove);
+  padding: 0;
+  background: var(--label);
+  color: var(--surface);
+}
+/* The visible dot is small; the touch target is not. */
+.attachments .remove::before { content: ''; position: absolute; inset: calc((var(--tap) - var(--remove)) / -2); }
+.attachments .remove .icon { inline-size: calc(var(--remove) * 0.6); block-size: calc(var(--remove) * 0.6); stroke-width: var(--icon-stroke-strong); }
 form.compose textarea {
   min-block-size: var(--send);
   max-block-size: var(--compose-max-h);
@@ -945,6 +984,16 @@ input[switch] { flex: none; margin: 0; }
   white-space: pre-wrap;
 }
 .message .markdown { max-inline-size: 100%; padding-block: var(--space-3); white-space: normal; }
+.message-images { display: flex; flex-wrap: wrap; gap: var(--space-1); max-inline-size: 100%; }
+.message-images.is-sent { justify-content: end; max-inline-size: var(--bubble-max); }
+.session-image { display: block; max-inline-size: 100%; border-radius: var(--r-card); overflow: hidden; }
+.session-image img { display: block; inline-size: var(--reply-image); max-inline-size: 100%; block-size: auto; aspect-ratio: 4 / 3; object-fit: contain; background: var(--bubble-in); }
+.is-sent .session-image img { inline-size: var(--thumb-sent); aspect-ratio: 1; object-fit: cover; }
+.lightbox { inline-size: 100%; max-inline-size: none; block-size: 100%; max-block-size: none; margin: 0; padding: 0; border: 0; background: none; }
+.lightbox[open] { display: grid; place-items: center; }
+.lightbox::backdrop { background: var(--lightbox); }
+.lightbox img { max-inline-size: 100%; max-block-size: 100%; object-fit: contain; }
+.lightbox form { position: absolute; inset-block-start: max(var(--space-3), env(safe-area-inset-top)); inset-inline-end: max(var(--space-3), env(safe-area-inset-right)); }
 .from-you .message-text {
   border-end-start-radius: var(--r-bubble);
   border-end-end-radius: var(--r-bubble-tail);

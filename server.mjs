@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname } from 'node:path';
 import { deliverPush, deliverTelegram, subscriptionFrom } from './notifications.mjs';
-import { readRelayKey, sessionPath, sessionRequest } from './sessions.mjs';
+import { imageType, imageTypes, readRelayKey, sessionImageLimit, sessionImagePath, sessionPath, sessionRequest, sessionUploadLimit } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
 import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings } from './views.mjs';
 
@@ -201,10 +201,24 @@ export function createApp(env) {
       return renderFragment(req, res, content, revision => inbox('sessions', content, revision, true));
     }
 
+    const picture = sessionSocket && get && sessionImagePath.test(path);
+    if (picture) {
+      const bytes = await sessionRequest(sessionSocket, path, undefined, undefined, { bytes: true }).catch(error => {
+        fail(error.status === 404 ? 404 : 503, error.status === 404 ? 'Image not found.' : 'The session connection is unavailable.');
+      });
+      const type = imageTypes[imageType(bytes)];
+      if (!type) fail(502, 'The session sent something other than an image.');
+      return res.writeHead(200, {
+        'Content-Type': type, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'", 'Content-Length': bytes.length,
+      }).end(bytes);
+    }
+
     if (sessionSocket && sessionPath.test(path) && (get || post)) {
       let form;
       if (post) {
-        form = await readForm(req);
+        // Only session posts carry photos; every other form keeps the small limit.
+        form = await readForm(req, sessionUploadLimit);
         if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
       }
       const receiptId = url.searchParams.get('receipt');
@@ -234,9 +248,10 @@ export function createApp(env) {
       }
 
       const id = form.get('id');
-      const draft = form.get('text');
+      const draft = form.get('text') ?? '';
       try {
-        await sessionRequest(sessionSocket, path, { id, text: draft }, readRelayKey(dirname(sessionSocket)));
+        const images = sessionImages(form.getAll('image'));
+        await sessionRequest(sessionSocket, path, { id, text: draft, images }, readRelayKey(dirname(sessionSocket)));
       } catch (error) {
         const message = error.status && error.status < 500 ? error.message :
           'The send could not be confirmed. Check the session before retrying.';
@@ -295,12 +310,15 @@ export function createApp(env) {
     fail(404, 'Page not found.');
   }
 
-  const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
+  // Photo uploads from a phone on a slow uplink need longer than a text post; headers still arrive within 10 seconds.
+  const server = createServer({ requestTimeout: 60_000, headersTimeout: 10_000 }, (req, res) => {
     if (origin.startsWith('https:')) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     handle(req, res).catch(error => {
       if (!error.status) console.error('Request failed:', error.code || error.message);
       const message = error.status ? error.message : 'Something went wrong. Please try again.';
       const status = error.status || 500;
+      // The rest of an oversized body is unread, so the connection cannot carry another request.
+      if (status === 413) res.setHeader('Connection', 'close');
       if (req.url?.startsWith('/api/') || req.url === '/push') return json(res, status, { error: message });
       html(res, status, page('Agent Inbox', `<main><h1>${status}</h1><p>${message}</p><p><a href="/">Open inbox</a></p></main>`));
     });
@@ -329,7 +347,8 @@ function write(res, status, type, content) {
   res.writeHead(status, {
     'Content-Type': type,
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    // blob: is only for previews of photos the operator picked on this device.
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     'X-Content-Type-Options': 'nosniff',
     // Same-origin form posts need an Origin header for CSRF validation.
     'Referrer-Policy': 'same-origin',
@@ -341,13 +360,13 @@ const html = (res, status, body) => write(res, status, 'text/html; charset=utf-8
 const json = (res, status, body) => write(res, status, 'application/json; charset=utf-8', JSON.stringify(body));
 const redirect = (res, path) => res.writeHead(303, { Location: path, 'Cache-Control': 'no-store' }).end();
 
-async function readBody(req, type) {
+async function readBody(req, type, limit = 32_768) {
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== type) fail(415, 'Unsupported request format.');
   const chunks = [];
   let length = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > 32_768) {
+    if (length > limit) {
       req.resume();
       fail(413, 'Request is too large.');
     }
@@ -364,8 +383,18 @@ async function readJson(req) {
   return input;
 }
 
-async function readForm(req) {
-  return new URLSearchParams(await readBody(req, 'application/x-www-form-urlencoded'));
+async function readForm(req, limit) {
+  return new URLSearchParams(await readBody(req, 'application/x-www-form-urlencoded', limit));
+}
+
+// The compose form sends each downscaled photo as a data URL; the bridge checks the bytes again.
+function sessionImages(values) {
+  if (values.length > sessionImageLimit) fail(400, `Attach up to ${sessionImageLimit} images.`);
+  return values.map(value => {
+    const bytes = Buffer.from(/^data:image\/[\w.+-]+;base64,([A-Za-z0-9+/]*={0,2})$/.exec(value)?.[1] ?? '', 'base64');
+    if (!imageType(bytes)) fail(400, 'Attach JPEG, PNG, WebP or GIF images.');
+    return bytes.toString('base64');
+  });
 }
 
 // The ticked reuse box adds the prefix unless the operator already typed it. store.answer() still checks the length.

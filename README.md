@@ -93,7 +93,9 @@ The bridge uses the host’s private Unix socket and the existing Codex and Clau
 
 On Linux, Claude Code sessions can receive authenticated Inbox messages through their own `SessionStart` hook. Create a random 32-byte hex key in `.operator-relay-key` in your private `AGENT_SESSIONS_DIR` and restrict the file to mode `600`. Add an asynchronous Claude Code command hook for `startup|resume|clear|fork` that runs `node /absolute/path/to/claude-session-hook.mjs`. Restart the Inbox bridge after creating the key. Start or resume Claude to load the hook. Claude still applies any explicit inbound messaging policy on that session.
 
-Keep the bridge on the coding host and the inbox behind your private network. The bridge gives the signed-in operator access to conversation text and can start work in a connected agent.
+You can attach up to four photos to a session message. The phone shrinks each photo to at most 2048 pixels and sends it as a JPEG. The bridge saves it in `AGENT_SESSIONS_DIR/uploads` with mode `600`. Codex receives the photos as image input. Claude Code and OpenCode receive each file's path in the message text, and the agent opens the file with its own tools. If an agent's reply names an absolute path to a PNG, JPEG, GIF or WebP file, the session shows that image. The bridge serves an image only if that session's recent replies name it or the operator uploaded it to that session. It also checks the image by its file signature.
+
+Keep the bridge on the coding host and the inbox behind your private network. The bridge gives the signed-in operator access to conversation text and to images named in agent replies, and can start work in a connected agent.
 
 On Linux, the bridge also shows running Antigravity CLI (`agy`) conversations using their local presence locks, metadata, and transcript. To reply to an Antigravity session, use [Antigravity Remote Control](https://antigravity.google/docs/remote-control/).
 
