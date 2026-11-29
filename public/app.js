@@ -77,6 +77,11 @@ if (queue) {
   const replyScroll = () => queue.querySelector('[data-session-reply]');
   const latestMessage = reply => reply.querySelector('.thread > :last-child');
   const showLatest = reply => { reply.scrollTop = latestMessage(reply)?.offsetTop ?? 0; };
+  // Suggestions live at the end of the conversation, under the latest reply, so they scroll with it
+  // instead of covering it. Polled updates replace the thread, so the row is put back each time.
+  const thread = replyScroll() || (chat ? queue : null);
+  const keepSuggestions = () => { if (suggestionRow && thread && suggestionRow.parentElement !== thread) thread.append(suggestionRow); };
+  keepSuggestions();
   if (chat) queue.scrollTop = queue.scrollHeight;
   if (replyScroll()) showLatest(replyScroll());
   let swipe;
@@ -87,6 +92,7 @@ if (queue) {
     return reply ? reply.contains(focused) && reply !== focused : queue.contains(focused) && queue !== focused;
   };
   function updateSession(next, reply) {
+    suggestionRow?.remove();
     const incoming = next.querySelector('[data-session-reply]');
     if (incoming && reply.innerHTML !== incoming.innerHTML) {
       const latest = latestMessage(reply);
@@ -95,9 +101,11 @@ if (queue) {
         (latest && latest.offsetTop <= previousTop + 1);
       const changed = latest?.dataset.message !== latestMessage(incoming)?.dataset.message;
       reply.replaceChildren(...incoming.childNodes);
+      keepSuggestions();
       if (atLatest && changed) showLatest(reply);
       else reply.scrollTop = previousTop;
     }
+    keepSuggestions();
     for (const selector of ['[data-session-status]', '[data-session-details]']) {
       const current = queue.querySelector(selector);
       const updated = next.querySelector(selector);
@@ -170,6 +178,7 @@ if (queue) {
             else {
               const pinned = chat && queue.scrollHeight - queue.scrollTop - queue.clientHeight < 40;
               queue.replaceChildren(...next.body.childNodes);
+              keepSuggestions();
               localize(queue);
               markDismissals();
               if (pinned) queue.scrollTop = queue.scrollHeight;
