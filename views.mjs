@@ -47,7 +47,7 @@ for (const type of ['th_open', 'td_open']) {
   };
 }
 
-function replyPreview(reply) {
+export function replyPreview(reply) {
   return markdown.parse(reply, {}).map(token => token.children
     ? token.children.map(child => child.type.endsWith('break') ? ' ' : child.content).join('')
     : token.content).join(' ').replace(/\s+/g, ' ').trim().slice(0, 360);

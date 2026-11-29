@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { sendNotification } from 'web-push';
 import { sessionIdPattern } from './sessions.mjs';
 import { fail, idPattern } from './store.mjs';
+import { replyPreview } from './views.mjs';
 
 export function subscriptionFrom(value) {
   if (typeof value.endpoint !== 'string') fail(400, 'Invalid push endpoint.');
@@ -26,7 +27,7 @@ export async function deliverPush(store, vapidDetails, signal, send = sendNotifi
   while (!signal.aborted) {
     await Promise.all(store.deliveries().map(async job => {
       try {
-        await send(JSON.parse(job.subscription), JSON.stringify({ path: job.target, body: job.body ?? undefined }), {
+        await send(JSON.parse(job.subscription), JSON.stringify({ path: job.target, title: job.title ?? undefined, body: job.body ?? undefined }), {
           vapidDetails, TTL: 3600, urgency: 'high', timeout: 8000,
         });
         store.complete(job);
@@ -58,10 +59,14 @@ export async function watchSessions(store, list, signal, interval = 5000) {
         if (!before) continue;
         const finished = finishedAt === undefined || before.finishedAt === undefined ?
           before.state === 'Busy' && item.state === 'Idle' : finishedAt > before.finishedAt;
-        const event = finished ? 'finished its latest task' :
-          before.state === 'Busy' && item.state === 'Waiting' ? 'needs your input' : '';
+        const waiting = !finished && before.state === 'Busy' && item.state === 'Waiting';
+        if (!finished && !waiting) continue;
+        // The title names the session; the body is what the model last said, as Ben reads it in the thread.
         const name = store.sessionNickname(item.id) || item.title || 'Untitled session';
-        if (event) store.notify('/sessions/' + item.id, `${item.provider} session “${name}” ${event}`);
+        const said = replyPreview(item.reply || '');
+        const body = said.length > 180 ? said.slice(0, 179).trimEnd() + '…' : said;
+        store.notify('/sessions/' + item.id, body || (waiting ? 'Needs your input.' : 'Finished its latest task.'),
+          `${item.provider} · ${name}${waiting ? ' needs your input' : ''}`);
       }
       seen = next;
       healthy = true;

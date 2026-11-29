@@ -235,7 +235,8 @@ test('session pushes name the session when a turn finishes or needs input, and s
   const store = openStore(':memory:');
   const controller = new AbortController();
   const device = { endpoint: 'https://fcm.googleapis.com/fcm/send/device', keys: { p256dh: 'x'.repeat(87), auth: 'y'.repeat(22) } };
-  const row = (id, state, finishedAt, provider = 'Claude Code') => ({ id, state, finishedAt, provider, title: 'Title of ' + id });
+  const row = (id, state, finishedAt, provider = 'Claude Code') => ({ id, state, finishedAt, provider, title: 'Title of ' + id,
+    reply: id === 'claude:a' ? '**Done.** All 14 tests pass and the `inbox` is deployed. ' + 'More detail. '.repeat(20) : '' });
   const steps = [
     // First sight: nothing, even for a finished turn or a waiting session.
     [row('claude:a', 'Busy', null), row('claude:b', 'Idle', 100), row('codex:c', 'Waiting', 5, 'Codex'),
@@ -257,10 +258,12 @@ test('session pushes name the session when a turn finishes or needs input, and s
       if (step instanceof Error) throw step;
       return { sessions: step };
     }, controller.signal, 0), { name: 'AbortError' });
-    assert.deepEqual(store.deliveries().map(job => [job.target, job.body]).sort(), [
-      ['/sessions/claude:a', 'Claude Code session “Inbox pushes” finished its latest task'],
-      ['/sessions/claude:w', 'Claude Code session “Title of claude:w” needs your input'],
-      ['/sessions/opencode:d', 'OpenCode session “Title of opencode:d” finished its latest task'],
+    const said = 'Done. All 14 tests pass and the inbox is deployed. ' + 'More detail. '.repeat(20);
+    const latest = said.slice(0, 179).trimEnd() + '…';
+    assert.deepEqual(store.deliveries().map(job => [job.target, job.title, job.body]).sort(), [
+      ['/sessions/claude:a', 'Claude Code · Inbox pushes', latest],
+      ['/sessions/claude:w', 'Claude Code · Title of claude:w needs your input', 'Needs your input.'],
+      ['/sessions/opencode:d', 'OpenCode · Title of opencode:d', 'Finished its latest task.'],
     ]);
     const sent = [];
     const delivery = new AbortController();
@@ -269,7 +272,7 @@ test('session pushes name the session when a turn finishes or needs input, and s
       if (sent.length === 3) delivery.abort();
     }), { name: 'AbortError' });
     assert.deepEqual(sent.find(payload => payload.path === '/sessions/claude:a'),
-      { path: '/sessions/claude:a', body: 'Claude Code session “Inbox pushes” finished its latest task' });
+      { path: '/sessions/claude:a', title: 'Claude Code · Inbox pushes', body: latest });
     assert.equal(store.deliveries().length, 0);
   } finally {
     store.close();
@@ -321,9 +324,9 @@ test('a service worker notification click opens the matching question', async ()
   assert.equal(notification.body, 'An agent is waiting for your answer.');
 
   const session = '/sessions/claude:' + id;
-  const body = 'Claude Code session “Inbox pushes” finished its latest task';
-  await new Promise(resolve => handlers.get('push')({ data: { json: () => ({ path: session, body }) }, waitUntil: resolve }));
-  assert.deepEqual([notification.body, notification.tag, notification.renotify], [body, session, true]);
+  const body = 'All 14 tests pass and the inbox is deployed.';
+  await new Promise(resolve => handlers.get('push')({ data: { json: () => ({ path: session, title: 'Claude Code · Inbox pushes', body }) }, waitUntil: resolve }));
+  assert.deepEqual([notification.title, notification.body, notification.tag, notification.renotify], ['Claude Code · Inbox pushes', body, session, true]);
   await new Promise(resolve => handlers.get('notificationclick')({
     notification: { ...notification, close() {} }, waitUntil: resolve,
   }));

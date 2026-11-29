@@ -86,8 +86,10 @@ export function openStore(path) {
     END;
   `);
   // Older databases predate notification text; a null body keeps the generic lock-screen text.
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('push_jobs') WHERE name = 'body'").get()) {
-    db.exec('ALTER TABLE push_jobs ADD COLUMN body TEXT');
+  for (const column of ['body', 'title']) {
+    if (!db.prepare('SELECT 1 FROM pragma_table_info(\'push_jobs\') WHERE name = ?').get(column)) {
+      db.exec(`ALTER TABLE push_jobs ADD COLUMN ${column} TEXT`);
+    }
   }
   const read = db.prepare('SELECT * FROM questions WHERE id = ?');
   const insert = db.prepare(`INSERT INTO questions (id, agent, run_id, prompt, choices, created_at)
@@ -104,7 +106,7 @@ export function openStore(path) {
   const unsubscribe = db.prepare('DELETE FROM subscriptions WHERE endpoint = ?');
   const delivery = db.prepare(`SELECT d.*, s.subscription FROM push_jobs d JOIN subscriptions s USING (endpoint)
     WHERE next_try <= ? ORDER BY next_try LIMIT 8`);
-  const notify = db.prepare('INSERT INTO push_jobs (id, target, endpoint, body) SELECT ?, ?, endpoint, ? FROM subscriptions');
+  const notify = db.prepare('INSERT INTO push_jobs (id, target, endpoint, body, title) SELECT ?, ?, endpoint, ?, ? FROM subscriptions');
   const complete = db.prepare('DELETE FROM push_jobs WHERE id = ? AND target = ? AND endpoint = ?');
   const reschedule = db.prepare(`UPDATE push_jobs SET attempts = attempts + 1, next_try = ?
     WHERE id = ? AND target = ? AND endpoint = ?`);
@@ -212,7 +214,7 @@ export function openStore(path) {
     markSent: id => markSent.run(new Date().toISOString(), id),
     subscribe: value => subscribe.run(value.endpoint, JSON.stringify(value)),
     unsubscribe: endpoint => unsubscribe.run(endpoint),
-    notify: (target, body) => notify.run(randomUUID(), target, body),
+    notify: (target, body, title = null) => notify.run(randomUUID(), target, body, title),
     deliveries: () => delivery.all(Date.now()),
     complete: job => complete.run(job.id, job.target, job.endpoint),
     retry: job => reschedule.run(Date.now() + 10_000 * 2 ** job.attempts, job.id, job.target, job.endpoint),

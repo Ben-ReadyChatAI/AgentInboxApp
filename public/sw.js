@@ -10,7 +10,8 @@ self.addEventListener('push', event => {
   let data = {};
   try { data = event.data?.json() || {}; } catch { /* An empty payload can still open the inbox. */ }
   const path = safePath(data.path);
-  event.waitUntil(self.registration.showNotification('Agent Inbox', {
+  const title = typeof data.title === 'string' && data.title ? data.title.slice(0, 80) : 'Agent Inbox';
+  event.waitUntil(self.registration.showNotification(title, {
     // Questions and messages stay generic on the lock screen; session pushes name the session on purpose.
     body: typeof data.body === 'string' && data.body ? data.body.slice(0, 300) :
       question.test(path) ? 'An agent is waiting for your answer.' : 'You have a new agent message.',
