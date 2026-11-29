@@ -5,7 +5,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, rea
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { setImmediate } from 'node:timers/promises';
+import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
@@ -458,6 +458,8 @@ function sessionSource(load) {
     }).finally(() => { pending = undefined; });
     if (!snapshot || (id && !snapshot.has(id))) return pending;
     pending.catch(() => {});
+    // Nobody has polled for a while, so wait briefly for current rows instead of serving old ones.
+    if (Date.now() - refreshedAt > 10_000) return Promise.race([pending, sleep(1000, snapshot, { ref: false })]).catch(() => snapshot);
     return snapshot;
   }
 

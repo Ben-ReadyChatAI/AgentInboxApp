@@ -63,7 +63,12 @@ if (queue) {
       if (updated && current.innerHTML !== updated.innerHTML) current.replaceChildren(...updated.childNodes);
     }
   }
+  let timer;
+  let busy = false;
   async function refresh() {
+    if (busy) return;
+    busy = true;
+    clearTimeout(timer);
     if (!document.hidden && !holdingFocus()) {
       try {
         const response = await fetch(location.href, {
@@ -90,9 +95,13 @@ if (queue) {
         status.textContent = error.message === '401' ? 'Sign in again to see new questions.' : 'Inbox could not refresh. Retrying…';
       }
     }
-    setTimeout(refresh, 5000);
+    busy = false;
+    timer = setTimeout(refresh, 5000);
   }
-  setTimeout(refresh, 5000);
+  timer = setTimeout(refresh, 5000);
+  // Hidden pages skip polls, so catch up the moment the page is shown again.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
 
   // Swiping a pending row left dismisses it after an undo window. Keyed by form action so the
   // state survives the polled refresh replacing the rows. A null timer means the POST was sent.

@@ -196,7 +196,7 @@ export function openStore(path) {
       }
       return question(read.get(id));
     },
-    unsent:() => unsent.all().map(question),
+    unsent: () => unsent.all().map(question),
     markSent: id => markSent.run(new Date().toISOString(), id),
     subscribe: value => subscribe.run(value.endpoint, JSON.stringify(value)),
     unsubscribe: endpoint => unsubscribe.run(endpoint),

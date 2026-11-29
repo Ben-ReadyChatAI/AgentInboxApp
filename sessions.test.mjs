@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -379,7 +379,7 @@ test('OpenCode reads visible text with its timestamp and only submits to the ses
   }
 });
 
-test('Codex shows visible context and opens a known session during a slow refresh', { timeout: 5000 }, async t => {
+test('Codex shows visible context, opens a known session during a slow refresh, and refreshes an idle snapshot first', { timeout: 5000 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'inbox-codex-context-'));
   const sessions = join(root, 'sessions');
   const repo = join(root, 'fixture-repo');
@@ -408,7 +408,7 @@ test('Codex shows visible context and opens a known session during a slow refres
   const server = createServer();
   const mock = new WebSocketServer({ server });
   const blocked = Promise.withResolvers();
-  const release = Promise.withResolvers();
+  let release = Promise.withResolvers();
   let pauseDiscovery = false;
   mock.on('connection', client => client.on('message', async raw => {
     const { id, method } = JSON.parse(raw);
@@ -441,6 +441,17 @@ test('Codex shows visible context and opens a known session during a slow refres
     release.resolve();
     await lookup;
     assert.equal(replyWhileBlocked, session.reply, 'The session opens while provider discovery is still blocked.');
+
+    pauseDiscovery = false;
+    await adapter.get('codex:missing'); // Waits for the refresh still in flight.
+    appendFileSync(path, '\n' + JSON.stringify(item('assistant', 'The fix is deployed.')));
+    t.mock.timers.tick(11_000);
+    assert.equal((await adapter.get('codex:' + id)).reply, 'The fix is deployed.', 'An idle snapshot is refreshed before it is served.');
+
+    pauseDiscovery = true;
+    release = Promise.withResolvers();
+    t.mock.timers.tick(11_000);
+    assert.equal((await adapter.get('codex:' + id)).reply, 'The fix is deployed.', 'A stalled refresh falls back to the last snapshot.');
   } finally {
     release.resolve();
     await new Promise(resolve => mock.close(resolve));
