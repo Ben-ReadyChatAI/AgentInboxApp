@@ -1,0 +1,9 @@
+services:
+  inbox:
+    environment:
+      AGENT_SESSIONS_SOCKET: /run/agent-inbox-sessions/bridge.sock
+    volumes:
+      - type: bind
+        source: ${AGENT_SESSIONS_DIR:-${HOME}/.local/state/agent-inbox-sessions}
+        target: /run/agent-inbox-sessions
+        read_only: true

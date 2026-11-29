@@ -6,6 +6,7 @@ export const idPattern = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 export const questionPath = new RegExp('^/questions/(' + idPattern + ')$');
 export const namePattern = '[A-Za-z0-9][A-Za-z0-9_.-]{0,63}';
 export const channelPath = new RegExp('^/channels/(' + namePattern + ')$');
+export const sessionNicknameLimit = 80;
 const requestId = new RegExp(`^${idPattern}$`);
 
 export function fail(status, message) {
@@ -53,6 +54,9 @@ export function openStore(path) {
       UNIQUE (agent, id)
     );
     CREATE INDEX IF NOT EXISTS messages_channel ON messages(agent, seq);
+    CREATE TABLE IF NOT EXISTS session_nicknames (
+      id TEXT PRIMARY KEY, nickname TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS push_jobs (
       id TEXT NOT NULL, target TEXT NOT NULL,
       endpoint TEXT NOT NULL REFERENCES subscriptions(endpoint) ON DELETE CASCADE,
@@ -107,6 +111,10 @@ export function openStore(path) {
   const readMessage = db.prepare('SELECT * FROM messages WHERE agent = ? AND id = ?');
   const messagesAfter = db.prepare('SELECT * FROM messages WHERE agent = ? AND seq > ? ORDER BY seq LIMIT 100');
   const messagesBefore = db.prepare('SELECT * FROM messages WHERE agent = ? AND seq < ? ORDER BY seq DESC LIMIT 51');
+  const readNickname = db.prepare('SELECT nickname FROM session_nicknames WHERE id = ?');
+  const saveNickname = db.prepare(`INSERT INTO session_nicknames (id, nickname) VALUES (?, ?)
+    ON CONFLICT(id) DO UPDATE SET nickname = excluded.nickname`);
+  const removeNickname = db.prepare('DELETE FROM session_nicknames WHERE id = ?');
 
   return {
     create(agent, input) {
@@ -142,6 +150,15 @@ export function openStore(path) {
     agent: name => readAgent.get(name)?.name,
     agentForKey: keyHash => agentForKey.get(keyHash)?.name,
     channels: () => channels.all(),
+    sessionNickname: id => readNickname.get(id)?.nickname,
+    renameSession(id, nickname) {
+      if (typeof nickname !== 'string' || nickname.length > sessionNicknameLimit || /[\0\r\n]/.test(nickname)) {
+        fail(400, `Use a single line of up to ${sessionNicknameLimit} characters.`);
+      }
+      const value = nickname.trim();
+      if (value) saveNickname.run(id, value);
+      else removeNickname.run(id);
+    },
     message(agent, input, sender) {
       const { id } = input;
       if (typeof id !== 'string' || !requestId.test(id)) fail(400, 'id must be a lowercase UUID.');

@@ -84,7 +84,10 @@ test('two CLI agents get their own replies, ownership survives restart, retries 
     assert.equal((await responder(first, 'Not a choice')).status, 400);
     assert.equal((await responder(first, 'Yes', { origin: 'https://another.example' })).status, 403);
     assert.equal((await responder(first, 'Yes', { csrf: 'invalid-token' })).status, 403);
-    assert.equal((await responder(first, 'Yes')).status, 303);
+    const submittedAnswer = await responder(first, 'Yes');
+    assert.equal(submittedAnswer.status, 303);
+    const nextPage = submittedAnswer.headers.get('location');
+    const returnPage = await (await fetch(new URL(nextPage, url), { headers: { Cookie: cookie } })).text();
 
     const chat = { chatId: '-55', userId: '10' };
     const reply = {
@@ -98,6 +101,9 @@ test('two CLI agents get their own replies, ownership survives restart, retries 
     assert.equal(telegramReply(app.store, reply, chat, 99), 'This question already has an answer.');
 
     const answers = await Promise.all([waiting, alsoWaiting]);
+    assert.equal(nextPage, '/');
+    assert.match(returnPage, /Which logs should I collect\?/);
+    assert.doesNotMatch(returnPage, /Publish &lt;our draft&gt;\?/);
     assert.deepEqual(answers.map(({ id, agent, run_id, answer, answered_via }) => ({ id, agent, run_id, answer, answered_via })), [
       { id: first.id, agent: 'writer', run_id: first.run_id, answer: 'Yes', answered_via: 'web' },
       { id: second.id, agent: 'reviewer', run_id: second.run_id, answer: 'The router logs.', answered_via: 'telegram' },

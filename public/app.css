@@ -2,11 +2,12 @@
   color-scheme: light;
   font-family: system-ui, sans-serif;
   color: #172b3a;
-  background: #f5f6f8;
+  background: var(--canvas);
   line-height: 1.5;
   --accent: #134f77;
   --muted: #495f70;
   --line: #c9d2da;
+  --canvas: #f5f6f8;
   --surface: #fff;
   --space: 1rem;
 }
@@ -29,6 +30,7 @@ a { color: var(--accent); text-underline-offset: .18em; }
 .tabs { display: flex; flex-wrap: wrap; gap: 1.25rem; margin-block: 1rem 1.5rem; border-bottom: 1px solid var(--line); }
 .tabs a, .back { display: inline-flex; align-items: center; min-block-size: 3rem; }
 .tabs a { text-decoration: none; padding-inline: .25rem; }
+.tabs-sessions { column-gap: .5rem; }
 .tabs [aria-current] { font-weight: 700; text-decoration: underline; text-decoration-thickness: .15em; }
 .count { font-size: .94rem; color: var(--muted); margin-inline-start: .4rem; font-variant-numeric: tabular-nums; }
 .queue { list-style: none; padding: 0; margin: .75rem 0 0; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; }
@@ -36,6 +38,29 @@ a { color: var(--accent); text-underline-offset: .18em; }
 .queue a { display: grid; gap: .25rem; padding: .85rem 1rem; text-decoration: none; }
 .queue a:hover, .queue a:focus-visible { background: #ebf2f7; }
 .queue a:hover .row-question { text-decoration: underline; text-underline-offset: .18em; }
+.queue .session-row { grid-template-columns: 1.5rem minmax(0, 1fr) .875rem; column-gap: .65rem; }
+.session-row .meta { grid-column: 2 / -1; }
+.session-icon { object-fit: contain; }
+.session-row .session-icon { grid-row: 1 / 4; }
+.session-indicator {
+  inline-size: .875rem;
+  block-size: .875rem;
+  margin-block-start: .3125rem;
+  border-radius: 50%;
+  border: .1875rem solid transparent;
+  background: var(--muted);
+  background-clip: padding-box;
+}
+.session-indicator.is-busy {
+  background: transparent;
+  border: 2px solid var(--line);
+  border-block-start-color: var(--accent);
+  border-inline-end-color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .session-indicator.is-busy { animation: session-spin 1s linear infinite; }
+}
+@keyframes session-spin { to { transform: rotate(1turn); } }
 .row-question { font-weight: 650; white-space: pre-line; }
 .meta { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
 .empty { padding-block: 1rem; color: var(--muted); }
@@ -65,7 +90,7 @@ button:disabled { cursor: wait; opacity: .7; }
 .primary:hover { background: #0e3e5e; }
 .primary:active { background: #0c3047; }
 form label, legend { font-weight: 600; }
-textarea, input[type="password"] {
+textarea, input[type="password"], input[type="text"] {
   display: block;
   inline-size: 100%;
   min-block-size: 3rem;
@@ -85,7 +110,49 @@ input[type="radio"] { accent-color: var(--accent); inline-size: 1.15rem; block-s
 .preview { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .channel-link { margin-block-end: 1rem; font-size: .9rem; }
 .channel-title { margin-block: .5rem 1rem; }
+.session-heading { display: grid; }
+.session-heading > * { grid-area: 1 / 1; }
+.session-heading .back { place-self: start; z-index: 1; }
+.session-rename summary { margin-inline-start: auto; }
+.session-rename button { margin-block-start: .75rem; }
+.session-status { display: flex; align-items: center; gap: .5rem; margin-block-end: .75rem; }
+.session-status .session-icon, .session-status .session-indicator { flex: none; }
+.session-status .session-indicator { margin-block-start: 0; margin-inline-start: auto; }
+.session-thread { position: relative; margin-block-start: .5rem; }
+.session-thread .message { margin-inline: 0; padding: .65rem .75rem; }
+.session-thread .message-text { margin-block-start: .25rem; }
+.session-details { margin-block-start: .5rem; border-block-start: 1px solid var(--line); }
+.session-details summary { min-block-size: 2.75rem; padding-block: .55rem; }
+.session-details [data-session-details] > p { margin-block-end: .75rem; }
+.session-facts { display: flex; flex-wrap: wrap; gap: .5rem var(--space); margin-block: 0; }
+.session-facts dt { font-size: .9rem; color: var(--muted); }
+.session-facts dd { margin: 0; }
 .chat-scroll { max-block-size: min(53dvh, 32rem); overflow-y: auto; }
+.session-thread.chat-scroll { max-block-size: min(38dvh, 26rem); }
+.markdown { margin-block-start: .75rem; }
+.markdown > * { margin-block: 0 var(--space); }
+.markdown > :last-child { margin-block-end: 0; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1.08rem; line-height: 1.35; margin-block-end: .5rem; }
+.markdown :is(ul, ol) { padding-inline-start: 1.5em; }
+.markdown li + li { margin-block-start: .3em; }
+.markdown code { font-family: ui-monospace, monospace; font-size: .9em; background: var(--canvas); }
+.markdown :not(pre) > code { padding: .12em .3em; border-radius: .25rem; }
+.markdown pre {
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: .375rem;
+  background: var(--canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.markdown blockquote { margin-inline: 0; padding-inline-start: var(--space); border-inline-start: 3px solid var(--line); }
+.markdown hr { border: 0; border-block-start: 1px solid var(--line); }
+.markdown table { inline-size: 100%; border-collapse: collapse; table-layout: fixed; }
+.markdown :is(th, td) { padding: .4em; border: 1px solid var(--line); text-align: start; }
+.markdown th { background: var(--canvas); }
+.markdown .align-center { text-align: center; }
+.markdown .align-right { text-align: right; }
+.markdown .align-left { text-align: left; }
 .thread { display: grid; gap: .65rem; list-style: none; margin: 0; padding: 0; }
 .message { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); }
 .message.from-you { margin-inline-start: clamp(.5rem, 4vw, 2rem); background: #ebf2f7; }
@@ -93,3 +160,7 @@ input[type="radio"] { accent-color: var(--accent); inline-size: 1.15rem; block-s
 .message-text { white-space: pre-wrap; }
 .older { margin-block-end: .75rem; }
 .compose { margin-block-start: 1rem; }
+.compose[data-session-compose] { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem .5rem; }
+[data-session-compose] :is(label, p) { grid-column: 1 / -1; }
+[data-session-compose] textarea { margin: 0; }
+[data-session-compose] button { align-self: end; }

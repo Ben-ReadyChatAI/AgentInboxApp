@@ -6,3 +6,4 @@ data/
 *.db-*
 node_modules/
 .playwright-cli/
+compose.override.yaml

@@ -1,14 +1,17 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { dirname } from 'node:path';
 import { deliverPush, deliverTelegram, subscriptionFrom } from './notifications.mjs';
+import { readRelayKey, sessionPath, sessionRequest } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
-import { channelDetail, channelFragment, channelList, inbox, login, page, questionDetail, queueFragment } from './views.mjs';
+import { channelDetail, channelFragment, channelList, inbox, login, page, questionDetail, queueFragment, sessionDetail, sessionList, sessionReply } from './views.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
 const secret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const agentName = new RegExp('^' + namePattern + '$');
-const validNext = path => questionPath.test(path || '') || channelPath.test(path || '') || path === '/channels';
+const validNext = path => questionPath.test(path || '') || channelPath.test(path || '') ||
+  sessionPath.test(path || '') || path === '/channels' || path === '/sessions';
 const sessionAge = 30 * 24 * 3600;
 const publicFiles = new Map(Object.entries({
   '/app.css': 'text/css; charset=utf-8',
@@ -18,9 +21,14 @@ const publicFiles = new Map(Object.entries({
   '/icons/inbox-180.png': 'image/png',
   '/icons/inbox-192.png': 'image/png',
   '/icons/inbox-512.png': 'image/png',
+  '/icons/session-claude.png': 'image/png',
+  '/icons/session-codex.png': 'image/png',
+  '/icons/session-opencode.png': 'image/png',
+  '/icons/session-agy.png': 'image/png',
 }).map(([path, type]) => [path, { type, content: readFileSync(new URL('./public' + path, import.meta.url)) }]));
 
 export function createApp(env) {
+  const sessionSocket = env.AGENT_SESSIONS_SOCKET;
   const origin = new URL(env.INBOX_ORIGIN || 'http://localhost:8788').origin;
   if ((env.INBOX_ORIGIN && env.INBOX_ORIGIN !== origin) ||
       (!origin.startsWith('https:') && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -56,6 +64,7 @@ export function createApp(env) {
   }
 
   const store = openStore(env.DATABASE_PATH || './data/inbox.sqlite');
+  const withNickname = item => ({ ...item, nickname: store.sessionNickname(item.id) });
   for (const [name] of agents) store.register(name, null);
   const abort = new AbortController();
   const mac = (type, value) => createHmac('sha256', operator).update(type + ':' + value).digest('base64url');
@@ -175,12 +184,62 @@ export function createApp(env) {
     if (get && (path === '/' || path === '/login')) {
       const view = url.searchParams.get('view') === 'answered' ? 'answered' : 'pending';
       const content = queueFragment(view, store.list(view));
-      return renderFragment(req, res, content, revision => inbox(view, content, revision, csrf, vapid?.publicKey));
+      return renderFragment(req, res, content, revision => inbox(view, content, revision, csrf, vapid?.publicKey, !!sessionSocket));
     }
 
     if (get && path === '/channels') {
       const content = channelList(store.channels());
-      return renderFragment(req, res, content, revision => inbox('channels', content, revision, csrf, vapid?.publicKey));
+      return renderFragment(req, res, content, revision => inbox('channels', content, revision, csrf, vapid?.publicKey, !!sessionSocket));
+    }
+
+    if (sessionSocket && get && path === '/sessions') {
+      const { sessions } = await sessionRequest(sessionSocket, path).catch(() => ({ sessions: null }));
+      const content = sessionList(sessions?.map(withNickname) ?? null);
+      return renderFragment(req, res, content, revision => inbox('sessions', content, revision, csrf, vapid?.publicKey, true));
+    }
+
+    if (sessionSocket && sessionPath.test(path) && (get || post)) {
+      let form;
+      if (post) {
+        form = await readForm(req);
+        if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
+      }
+      const receiptId = url.searchParams.get('receipt');
+      const query = receiptId && /^[a-f0-9-]{36}$/.test(receiptId) ? '?receipt=' + receiptId : '';
+      const { session, receipt } = await sessionRequest(sessionSocket, path + query).catch(error => {
+        if (error.status === 404) fail(404, 'This session is no longer open.');
+        fail(503, 'The session connection is unavailable.');
+      });
+      const item = withNickname(session);
+      const content = sessionReply(item);
+      if (get) return renderFragment(req, res, content, revision =>
+        sessionDetail(item, content, revision, csrf, randomUUID(), {
+          receipt: item.conversation?.some(message => message.id === receiptId) ? undefined : receipt,
+        }));
+
+      if (form.has('nickname')) {
+        const nicknameDraft = form.get('nickname');
+        try {
+          store.renameSession(item.id, nicknameDraft);
+        } catch (error) {
+          if (error.status !== 400) throw error;
+          return html(res, 400, sessionDetail(item, content, '', csrf, randomUUID(), {
+            renameError: error.message, nicknameDraft,
+          }));
+        }
+        return redirect(res, path);
+      }
+
+      const id = form.get('id');
+      const draft = form.get('text');
+      try {
+        await sessionRequest(sessionSocket, path, { id, text: draft }, readRelayKey(dirname(sessionSocket)));
+      } catch (error) {
+        const message = error.status && error.status < 500 ? error.message :
+          'The send could not be confirmed. Check the session before retrying.';
+        return html(res, error.status || 503, sessionDetail(item, content, '', csrf, id, { error: message, draft }));
+      }
+      return redirect(res, path + '?receipt=' + encodeURIComponent(id));
     }
 
     const name = channelPath.exec(path)?.[1];
@@ -219,7 +278,7 @@ export function createApp(env) {
         if (error.status !== 400 && error.status !== 409) throw error;
         return html(res, error.status, questionDetail(store.read(id), csrf, error.message, form.get('answer')));
       }
-      return redirect(res, path);
+      return redirect(res, '/');
     }
     fail(404, 'Page not found.');
   }

@@ -33,8 +33,34 @@ const queue = document.querySelector('[data-queue]');
 if (queue) {
   const status = document.querySelector('#queue-status');
   const chat = queue.hasAttribute('data-chat');
+  const replyScroll = () => queue.querySelector('[data-session-reply]');
+  const latestMessage = reply => reply.querySelector('.thread > :last-child');
+  const showLatest = reply => { reply.scrollTop = latestMessage(reply)?.offsetTop ?? 0; };
   if (chat) queue.scrollTop = queue.scrollHeight;
-  const holdingFocus = () => queue.contains(document.activeElement) && queue !== document.activeElement;
+  if (replyScroll()) showLatest(replyScroll());
+  const holdingFocus = () => {
+    const focused = document.activeElement;
+    const reply = replyScroll();
+    return reply ? reply.contains(focused) && reply !== focused : queue.contains(focused) && queue !== focused;
+  };
+  function updateSession(next, reply) {
+    const incoming = next.querySelector('[data-session-reply]');
+    if (incoming && reply.innerHTML !== incoming.innerHTML) {
+      const latest = latestMessage(reply);
+      const previousTop = reply.scrollTop;
+      const atLatest = reply.scrollHeight - previousTop - reply.clientHeight < 40 ||
+        (latest && latest.offsetTop <= previousTop + 1);
+      const changed = latest?.dataset.message !== latestMessage(incoming)?.dataset.message;
+      reply.replaceChildren(...incoming.childNodes);
+      if (atLatest && changed) showLatest(reply);
+      else reply.scrollTop = previousTop;
+    }
+    for (const selector of ['[data-session-status]', '[data-session-details]']) {
+      const current = queue.querySelector(selector);
+      const updated = next.querySelector(selector);
+      if (updated && current.innerHTML !== updated.innerHTML) current.replaceChildren(...updated.childNodes);
+    }
+  }
   async function refresh() {
     if (!document.hidden && !holdingFocus()) {
       try {
@@ -45,9 +71,13 @@ if (queue) {
         if (response.status === 200) {
           const next = new DOMParser().parseFromString(await response.text(), 'text/html');
           if (!holdingFocus()) {
-            const pinned = chat && queue.scrollHeight - queue.scrollTop - queue.clientHeight < 40;
-            queue.replaceChildren(...next.body.childNodes);
-            if (pinned) queue.scrollTop = queue.scrollHeight;
+            const reply = replyScroll();
+            if (reply) updateSession(next, reply);
+            else {
+              const pinned = chat && queue.scrollHeight - queue.scrollTop - queue.clientHeight < 40;
+              queue.replaceChildren(...next.body.childNodes);
+              if (pinned) queue.scrollTop = queue.scrollHeight;
+            }
             queue.dataset.revision = response.headers.get('ETag');
           }
         } else if (response.status !== 304) throw new Error(response.status);
@@ -60,6 +90,19 @@ if (queue) {
     setTimeout(refresh, 5000);
   }
   setTimeout(refresh, 5000);
+}
+
+const sessionCompose = document.querySelector('[data-session-compose]');
+if (sessionCompose) {
+  const send = sessionCompose.querySelector('button[type="submit"]');
+  sessionCompose.addEventListener('submit', () => {
+    send.disabled = true;
+    send.textContent = 'Sending…';
+  });
+  window.addEventListener('pageshow', () => {
+    send.disabled = false;
+    send.textContent = 'Send';
+  });
 }
 
 const notifications = document.querySelector('#notifications');

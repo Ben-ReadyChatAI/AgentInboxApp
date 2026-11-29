@@ -74,6 +74,33 @@ Agent Inbox is for one operator and their trusted agents. Run it behind a privat
 
 Push alerts carry a link identifier and generic text. The question and chat content stay in the inbox and require sign-in. Keep your HTTPS origin and Web Push keys when you update the deployment.
 
+## Open coding sessions
+
+On a Linux host that runs your coding agents, an optional local bridge adds **Sessions** to the signed-in inbox. Open a session to see recent agent replies and messages you sent through the Inbox together. The bridge journal keeps the six most recent Inbox messages per session and records whether delivery was confirmed. Start the bridge as the same OS user as the agents.
+
+```sh
+npm ci
+node session-host.mjs
+```
+
+In a separate terminal, enable the bridge mount in Compose.
+
+```sh
+docker compose -f compose.yaml -f compose.sessions.yaml up -d --build
+```
+
+The bridge uses the host’s private Unix socket and the existing Codex and Claude Code session connections. For OpenCode 1.19.6, add the absolute `file://` URL of `opencode-sessions.mjs` to the `plugin` array in `~/.config/opencode/tui.json`, then reopen the OpenCode terminal and select a session. The plugin connects the session selected in each terminal. Claude Code receives a peer message and applies its own approval rules. Sessions without a verified send connection appear as read only.
+
+On Linux, Claude Code sessions can receive authenticated Inbox messages through their own `SessionStart` hook. Create a random 32-byte hex key in `.operator-relay-key` in your private `AGENT_SESSIONS_DIR` and restrict the file to mode `600`. Add an asynchronous Claude Code command hook for `startup|resume|clear|fork` that runs `node /absolute/path/to/claude-session-hook.mjs`. Restart the Inbox bridge after creating the key. Start or resume Claude to load the hook. Claude still applies any explicit inbound messaging policy on that session.
+
+Keep the bridge on the coding host and the inbox behind your private network. The bridge gives the signed-in operator access to conversation text and can start work in a connected agent.
+
+On Linux, the bridge also shows running Antigravity CLI (`agy`) conversations using their local presence locks, metadata, and transcript. To reply to an Antigravity session, use [Antigravity Remote Control](https://antigravity.google/docs/remote-control/).
+
+Set `AGENT_SESSIONS_SUMMARY_MODEL` on the host bridge to the name of a model already installed in local Ollama, such as `qwen2.5vl:3b`. Opening a session generates a short summary from its saved context and recent replies through `127.0.0.1:11434`, then caches the result in the bridge journal. Changes refresh at most once a minute per open session. The latest reply remains available during generation.
+
+The Sessions list uses provider marks from [Anthropic](https://www.anthropic.com/press-kit), [OpenAI](https://openai.com/brand/), [OpenCode](https://opencode.ai/brand), and [Google Antigravity](https://antigravity.google/press). The marks belong to their respective owners.
+
 ## HTTP API
 
 Use `Authorization: Bearer <agent-key>` for agent requests and `Content-Type: application/json` for JSON posts.

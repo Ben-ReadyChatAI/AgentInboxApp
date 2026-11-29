@@ -1,8 +1,39 @@
+import MarkdownIt from 'markdown-it';
+import { sessionNicknameLimit } from './store.mjs';
+
 const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const escape = value => String(value).replace(/[&<>"']/g, char => entities[char]);
 const date = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 const when = value => `<time datetime="${value}">${date.format(new Date(value))} UTC</time>`;
+const relativeTime = new Intl.RelativeTimeFormat('en', { style: 'short' });
 const csrfField = value => `<input type="hidden" name="csrf" value="${value}">`;
+const markdown = new MarkdownIt({ html: false, breaks: true });
+// Replies should never trigger an image request just by being opened.
+markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content || 'Image');
+for (const type of ['th_open', 'td_open']) {
+  markdown.renderer.rules[type] = (tokens, index, options, _env, renderer) => {
+    const token = tokens[index];
+    const style = token.attrIndex('style');
+    // The app's content security policy blocks inline styles.
+    if (style >= 0) token.attrs[style] = ['class', token.attrGet('style').replace('text-align:', 'align-')];
+    return renderer.renderToken(tokens, index, options);
+  };
+}
+
+function replyPreview(reply) {
+  return markdown.parse(reply, {}).map(token => token.children
+    ? token.children.map(child => child.type.endsWith('break') ? ' ' : child.content).join('')
+    : token.content).join(' ').replace(/\s+/g, ' ').trim().slice(0, 360);
+}
+
+function age(stamp) {
+  const time = new Date(stamp);
+  if (!Number.isFinite(stamp) || stamp <= 0 || Number.isNaN(time.getTime())) return '';
+  const minutes = Math.max(0, Math.floor((Date.now() - stamp) / 60000));
+  const [unit, divisor] = minutes >= 1440 ? ['day', 1440] : minutes >= 60 ? ['hour', 60] : ['minute', 1];
+  const label = minutes ? relativeTime.format(-Math.floor(minutes / divisor), unit) : 'Just now';
+  return `<time datetime="${time.toISOString()}" title="${date.format(time)} UTC">${label}</time>`;
+}
 
 export function page(title, content) {
   return `<!doctype html>
@@ -57,7 +88,7 @@ export function queueFragment(view, items) {
   </ul>` : `<p class="empty">${pending ? 'There are no pending questions.' : 'There are no answered questions yet.'}</p>`}`;
 }
 
-export function inbox(view, content, revision, csrf, key) {
+export function inbox(view, content, revision, csrf, key, showSessions = false) {
   const current = tab => tab === view ? ' aria-current="page"' : '';
   return page('Agent Inbox', `<main>
     <header class="top">
@@ -66,12 +97,13 @@ export function inbox(view, content, revision, csrf, key) {
         ${csrfField(csrf)}<button type="submit">Sign out</button>
       </form>
     </header>
-    <nav aria-label="Questions" class="tabs">
+    <nav aria-label="Inbox" class="tabs${showSessions ? ' tabs-sessions' : ''}">
       <a href="/"${current('pending')}>Pending</a>
       <a href="/channels"${current('channels')}>Channels</a>
       <a href="/?view=answered"${current('answered')}>Answered</a>
+      ${showSessions ? `<a href="/sessions"${current('sessions')}>Sessions</a>` : ''}
     </nav>
-    <section data-queue data-revision="${escape(revision)}" aria-label="Question list">
+    <section data-queue data-revision="${escape(revision)}" aria-label="${view === 'sessions' ? 'Session list' : view === 'channels' ? 'Channel list' : 'Question list'}">
       ${content}
     </section>
     <p class="error" id="queue-status" role="status" hidden></p>
@@ -82,6 +114,106 @@ export function inbox(view, content, revision, csrf, key) {
         '<p class="meta">Push notifications are unavailable on this server address.</p>'}
       ${install}
     </section>
+  </main>`);
+}
+
+function sessionIcon(id) {
+  const provider = id.split(':')[0];
+  return `<img class="session-icon" src="/icons/session-${escape(provider)}.png" alt="" width="24" height="24">`;
+}
+
+function sessionIndicator(state) {
+  return `<span class="session-indicator${state === 'Busy' ? ' is-busy' : ''}" aria-hidden="true"></span>`;
+}
+
+export function sessionList(sessions) {
+  return `<h2>Open coding sessions</h2>
+  ${sessions === null ? '<p class="empty">The session connection is unavailable. The list will retry.</p>' :
+    sessions.length ? `<ul class="queue">
+    ${sessions.map(item => {
+      const location = item.repo || item.project;
+      const lastReply = item.reply && age(item.replyAt);
+      return `<li><a class="session-row" href="/sessions/${escape(item.id)}">
+      ${sessionIcon(item.id)}
+      <span class="row-question preview">${escape(item.nickname || item.title)}</span>
+      ${sessionIndicator(item.state)}
+      <span class="meta">${escape(item.provider)}${location ? ' · ' + escape(location) : ''} · ${escape(item.state)}${lastReply ? ' · Reply ' + lastReply : ''}${item.canSend ? '' : ' · Read only'}</span>
+      <span class="meta preview">${escape(replyPreview(item.reply || '') || 'No visible reply yet')}</span>
+    </a></li>`;
+    }).join('')}
+  </ul>` : '<p class="empty">Open Codex, Claude Code, OpenCode, or Antigravity on your computer to see a session here.</p>'}`;
+}
+
+const unconfirmedDelivery = 'Delivery could not be confirmed. Check the session before sending again.';
+
+export function sessionReply(item) {
+  const summary = item.summary ? escape(replyPreview(item.summary) || item.summary) :
+    item.summaryStatus === 'preparing' ? 'Preparing summary…' :
+      item.summaryStatus === 'unavailable' ? 'Summary temporarily unavailable.' : 'No summary yet.';
+  const conversation = item.conversation || (item.reply ? [{ id: 'reply', text: item.reply, at: item.replyAt }] : []);
+  const latestReply = conversation.findLast(message => !message.state);
+  return `<p class="meta session-status" data-session-status>
+      ${sessionIcon(item.id)}
+      <span>${escape(item.provider)} · ${escape(item.state)}${item.method === 'hook' ? ' · Inbox connected' : ''}</span>
+      ${sessionIndicator(item.state)}
+    </p>
+    <h2 id="session-conversation">Recent conversation</h2>
+    <div class="chat-scroll session-thread" data-session-reply tabindex="0" role="region" aria-labelledby="session-conversation">
+      ${conversation.length ? `<ol class="thread">
+        ${conversation.map(message => `<li class="message${message.state ? ' from-you' : ''}" data-message="${escape(message.id)}">
+          <p class="meta"><strong>${message.state ? 'You' : escape(item.provider)}</strong>${message === latestReply ? ' · Latest reply' : ''}${age(message.at) ? ' · ' + age(message.at) : ''}${message.state === 'accepted' ? ' · Submitted' : ''}</p>
+          ${message.state ? `<p class="message-text">${escape(message.text)}</p>${message.state === 'uncertain' ? `<p class="meta">${unconfirmedDelivery}</p>` : ''}` :
+            `<div class="markdown">${markdown.render(message.text)}</div>`}
+        </li>`).join('')}
+      </ol>` : '<p class="empty">No visible reply yet.</p>'}
+    </div>
+    <details class="session-details">
+      <summary>Summary and session details</summary>
+      <div data-session-details>
+        <p>${summary}</p>
+        <dl class="session-facts">
+          <div><dt>${item.repo ? 'Repository' : 'Folder'}</dt><dd>${escape(item.repo || item.project || 'Unknown')}</dd></div>
+          <div><dt>Session age</dt><dd>${age(item.startedAt) || 'Unknown'}</dd></div>
+          <div><dt>Last reply</dt><dd>${item.reply ? age(item.replyAt) || 'Time unavailable' : 'No reply yet'}</dd></div>
+        </dl>
+      </div>
+    </details>`;
+}
+
+export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft } = {}) {
+  const title = item.nickname || item.title;
+  const path = `/sessions/${escape(item.id)}`;
+  return page(title + ' · Agent Inbox', `<main>
+    <header class="session-heading">
+      <a href="/sessions" class="back">Back to sessions</a>
+      <details class="session-rename"${renameError ? ' open' : ''}>
+        <summary id="rename-session">Rename</summary>
+        <form method="post" action="${path}" aria-labelledby="rename-session">
+          ${csrfField(csrf)}<label for="session-nickname">Session nickname</label>
+          <input type="text" id="session-nickname" name="nickname" maxlength="${sessionNicknameLimit}"
+            enterkeyhint="done" value="${escape(nicknameDraft ?? item.nickname ?? '')}"
+            aria-describedby="nickname-help${renameError ? ' nickname-error' : ''}"${renameError ? ' aria-invalid="true" autofocus' : ''}>
+          ${renameError ? `<p class="error" id="nickname-error">${escape(renameError)}</p>` : ''}
+          <p class="meta" id="nickname-help">Leave blank to use the original session name.</p>
+          <button type="submit" class="primary">Save nickname</button>
+        </form>
+      </details>
+    </header>
+    <h1 class="channel-title">${escape(title)}</h1>
+    <article data-queue data-revision="${escape(revision)}" aria-label="Session conversation">${content}</article>
+    <p class="error" id="queue-status" role="status" hidden></p>
+    ${receipt ? `<p class="meta compose" role="status">${receipt === 'accepted' ? 'Submitted to the session.' : unconfirmedDelivery}</p>` : ''}
+    ${error ? `<p class="error compose" id="session-error" role="alert">${escape(error)}</p>` : ''}
+    ${item.canSend ? `<form class="compose" data-session-compose method="post" action="${path}">
+      ${csrfField(csrf)}<input type="hidden" name="id" value="${escape(id)}">
+      <label for="session-message">Message this session</label>
+      ${item.method === 'peer' ? '<p class="meta">Claude Code may hold messages for approval.</p>' : ''}
+      <textarea id="session-message" name="text" rows="2" required maxlength="4000"
+        ${error ? 'aria-describedby="session-error"' : ''}>${escape(draft || '')}</textarea>
+      <button type="submit" class="primary">Send</button>
+    </form>` : item.provider === 'Antigravity' ?
+      '<p class="meta compose">Reply through <a href="https://antigravity.google.com/">Antigravity Remote Control</a>.</p>' :
+      '<p class="meta compose">This session is read only until its connection supports replies.</p>'}
   </main>`);
 }
 
