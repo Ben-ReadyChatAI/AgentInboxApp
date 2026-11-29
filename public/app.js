@@ -154,6 +154,41 @@ if (queue) {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
 
+  // Pull down at the top of a tab to refresh, as in Mail. The page keeps its own rubber-band scroll;
+  // the spinner follows the finger and arms past the threshold.
+  const pull = document.querySelector('.pull');
+  if (pull) {
+    const threshold = 70;
+    let from = null;
+    let distance = 0;
+    const rest = () => { pull.style.opacity = pull.style.transform = ''; };
+    addEventListener('touchstart', event => {
+      from = scrollY <= 0 && event.touches.length === 1 && !pull.classList.contains('is-refreshing') ? event.touches[0].clientY : null;
+      distance = 0;
+    }, { passive: true });
+    addEventListener('touchmove', event => {
+      if (from === null) return;
+      distance = swipe || scrollY > 0 ? 0 : Math.max(0, event.touches[0].clientY - from);
+      pull.style.opacity = Math.min(1, distance / threshold);
+      pull.style.transform = `translateY(${Math.min(distance, threshold * 2) * 0.35}px) rotate(${distance * 3}deg)`;
+    }, { passive: true });
+    const release = async () => {
+      if (from === null) return;
+      from = null;
+      if (distance < threshold) return rest();
+      rest();
+      pull.classList.add('is-refreshing');
+      // Long enough to be seen, even when the answer comes back at once.
+      const shown = new Promise(resolve => setTimeout(resolve, 500));
+      while (busy) await new Promise(resolve => setTimeout(resolve, 50));
+      await refresh();
+      await shown;
+      pull.classList.remove('is-refreshing');
+    };
+    addEventListener('touchend', release);
+    addEventListener('touchcancel', () => { from = null; rest(); });
+  }
+
   // Dismissing hides the row and offers Undo for a few seconds before anything is sent. Keyed by
   // form action so the state survives the polled refresh replacing the rows. A null timer means sent.
   const dismissals = new Map();

@@ -133,6 +133,7 @@ export function inbox(view, content, revision, showSessions = false) {
   const current = tab => tab === view ? ' aria-current="page"' : '';
   const tab = (href, name) => `<a href="${href}"${current(name)}>${icon(name)}<span>${tabTitles[name]}</span></a>`;
   return page(tabTitles[view] + ' · Agent Inbox', `<main class="tab-page">
+    <div class="pull" aria-hidden="true"></div>
     <header class="masthead">
       <h1>${tabTitles[view]}</h1>
       ${roundLink('/settings', 'more', 'Settings')}
