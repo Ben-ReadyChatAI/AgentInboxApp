@@ -583,6 +583,8 @@ p.compose { margin-block-start: var(--space-3); text-align: center; font-size: v
 .suggestions:empty { display: none; }
 .suggestions + form.compose { margin-block-start: var(--space-2); }
 .suggestions > p { display: flex; align-items: center; min-block-size: var(--tap); padding-inline: var(--space-4); }
+.suggestion:disabled { opacity: 1; cursor: default; }
+.suggestion:disabled:not(:active) { color: var(--label-2); }
 .suggestion {
   max-inline-size: var(--bubble-max);
   padding-block: var(--space-2);

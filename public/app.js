@@ -48,7 +48,7 @@ if (installButton && !standalone) {
   window.addEventListener('appinstalled', () => { installButton.hidden = true; });
 }
 
-// Suggested replies: a tap fills the message field without sending it or opening the keyboard.
+// Suggested replies: one tap sends the suggestion, as if typed and sent.
 const suggestionRow = document.querySelector('[data-suggestions]');
 const suggestionField = suggestionRow?.nextElementSibling?.querySelector('textarea');
 if (suggestionRow && suggestionField) {
@@ -57,7 +57,10 @@ if (suggestionRow && suggestionField) {
   suggestionField.addEventListener('input', typing);
   suggestionRow.addEventListener('click', event => {
     const chip = event.target.closest('.suggestion');
-    if (chip) suggestionField.value = chip.textContent;
+    if (!chip || chip.disabled) return;
+    suggestionField.value = chip.textContent;
+    for (const button of suggestionRow.querySelectorAll('.suggestion')) button.disabled = true;
+    suggestionField.form.requestSubmit();
   });
 }
 // Polled pages carry the chips after the conversation. Replacing them only on change keeps them still.
