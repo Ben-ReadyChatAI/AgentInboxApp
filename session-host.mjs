@@ -34,7 +34,9 @@ async function readStartRequest(req) {
   const text = typeof data?.text === 'string' ? data.text.trim() : '';
   if (!text || text.length > 4000 || text.includes('\0')) fail(400, 'Enter a first message between 1 and 4000 characters.');
   if (typeof data.folder !== 'string' || !data.folder || data.folder.length > 4096 || data.folder.includes('\0')) fail(400, 'Choose a folder.');
-  return { folder: data.folder, text };
+  const agent = data.agent ?? 'claude';
+  if (!['claude', 'codex'].includes(agent)) fail(400, 'Choose Claude Code or Codex.');
+  return { folder: data.folder, text, agent };
 }
 
 // Absolute paths to image files, bare or in Markdown, in an agent's reply text.
@@ -154,6 +156,8 @@ export function createSessionHost({ providers, journal = ':memory:', relayKey, s
         if (!session?.end) fail(409, 'This session cannot be ended from the inbox.');
         try { await session.end(); }
         catch (error) { fail(error.rejected ? 409 : 503, error.rejected ? error.message : 'The session did not confirm it ended.'); }
+        // The operator lands on the session list next, which must not show the ended session.
+        providers.forget?.(ending);
         return json(200, { ended: true });
       }
       if (!sid || !['GET', 'POST'].includes(req.method)) fail(404, 'Session route not found.');

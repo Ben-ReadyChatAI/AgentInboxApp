@@ -236,14 +236,15 @@ export function createApp(env) {
       if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
       const folder = form.get('folder') || '';
       const draft = form.get('text') || '';
+      const agent = form.get('agent') || 'claude';
       try {
         // Starting waits for Claude Code to report the session and for the session list to show it.
-        const { id } = await sessionRequest(sessionSocket, '/start', { folder, text: draft }, undefined, { timeout: 60_000 });
+        const { id } = await sessionRequest(sessionSocket, '/start', { folder, text: draft, agent }, undefined, { timeout: 60_000 });
         return redirect(res, id ? '/sessions/' + id : '/sessions');
       } catch (error) {
         const known = error.status && error.status < 500;
         return render(known ? error.status : 503, {
-          folder, selected: folder, draft,
+          folder, selected: folder, draft, agent,
           error: known ? error.message : 'Claude Code did not confirm the new session. Check the session list before trying again.',
         });
       }

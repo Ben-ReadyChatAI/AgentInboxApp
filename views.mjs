@@ -351,7 +351,9 @@ const homePath = (path, home) => home && (path === home || path.startsWith(home 
 const browseHref = path => '/sessions/new?path=' + encodeURIComponent(path);
 
 // Starting a session: pick a folder (recent ones first, or browse), then write the first message.
-export function newSession(csrf, { recent = [], home = '', browse, selected, draft = '', error = '' } = {}) {
+const agents = { claude: 'Claude Code', codex: 'Codex' };
+
+export function newSession(csrf, { recent = [], home = '', browse, selected, draft = '', error = '', agent = 'claude' } = {}) {
   const chosen = selected || browse?.path || recent[0]?.path;
   const option = (path, detail, index) => `<div class="choice">
       <input id="folder-${index}" type="radio" name="folder" value="${escape(path)}" required${path === chosen ? ' checked' : ''}>
@@ -377,12 +379,18 @@ export function newSession(csrf, { recent = [], home = '', browse, selected, dra
       ${csrfField(csrf)}
       ${error ? `<p class="error" id="start-error" role="alert">${escape(error)}</p>` : ''}
       ${folders}
+      <fieldset><legend>Agent</legend>
+        <div class="group">${Object.entries(agents).map(([value, label]) => `<div class="choice">
+          <input id="agent-${value}" type="radio" name="agent" value="${value}" required${value === agent ? ' checked' : ''}>
+          <label for="agent-${value}"><img class="session-icon" src="/icons/session-${value}.png" alt="" width="24" height="24">${label}</label>
+        </div>`).join('')}</div>
+      </fieldset>
       <label for="first-message">First message</label>
       <div class="group">
         <textarea id="first-message" name="text" rows="4" required maxlength="4000"
-          placeholder="What should Claude Code work on?"${error ? ' aria-describedby="start-error"' : ''}>${escape(draft)}</textarea>
+          placeholder="What should it work on?"${error ? ' aria-describedby="start-error"' : ''}>${escape(draft)}</textarea>
       </div>
-      <p class="meta">Starts a Claude Code session in the background on your computer. It keeps running after you close the inbox.</p>
+      <p class="meta">Starts the session in the background on your computer, with that agent's default settings. It keeps running after you close the inbox.</p>
       <button type="submit" class="primary">Start session</button>
     </form>
   </main>`);

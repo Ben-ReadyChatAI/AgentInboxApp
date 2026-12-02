@@ -189,7 +189,7 @@ function claudeContext(root, record) {
   };
 }
 
-async function withCodex(socket, codexHome, work) {
+async function withCodex(socket, codexHome, work, wait = 1600) {
   const ws = new WebSocket('ws+unix://' + socket + ':/', { handshakeTimeout: 850, maxPayload: 1_000_000 });
   const pending = new Map();
   let sequence = 0;
@@ -208,7 +208,7 @@ async function withCodex(socket, codexHome, work) {
   });
   const rpc = (method, params) => new Promise((resolve, reject) => {
     const id = ++sequence;
-    const timeout = setTimeout(() => finish(new Error('Codex did not confirm the request.')), 1600);
+    const timeout = setTimeout(() => finish(new Error('Codex did not confirm the request.')), wait);
     const finish = (error, value) => {
       clearTimeout(timeout);
       pending.delete(id);
@@ -230,13 +230,36 @@ async function withCodex(socket, codexHome, work) {
   }
 }
 
+const inboxThreadSource = 'agent-inbox';
+const codexSockets = dir => entries(dir).filter(name => /^[a-f0-9]{64}$/.test(name)).map(name => join(dir, name)).filter(ownedSocket);
+
+// A new conversation lives in the Codex app-server daemon, so it keeps running after this connection
+// closes, and it uses Codex's own default model and settings.
+async function startCodex(codexHome, dir, home, folder, prompt) {
+  const cwd = workFolder(home, folder);
+  if (!cwd) throw rejected('Choose a folder inside your home folder.');
+  for (const socket of codexSockets(dir)) {
+    let thread;
+    try {
+      ({ thread } = await withCodex(socket, codexHome, send => send('thread/start', { cwd, threadSource: inboxThreadSource }), 30_000));
+    } catch { continue; } // Not an app-server socket, or another Codex profile.
+    if (!uuid.test(thread?.id || '')) throw new Error('Codex did not report the new conversation.');
+    await withCodex(socket, codexHome, async send => {
+      await send('thread/name/set', { threadId: thread.id, name: prompt.split('\n')[0].slice(0, 80) });
+      await send('turn/start', { threadId: thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
+    }, 30_000);
+    return 'codex:' + thread.id;
+  }
+  throw rejected('Codex is not running on the computer. Open Codex there once, then try again.');
+}
+
 function isCodexConversation(thread) {
   return uuid.test(thread?.id || '') && ['cli', 'vscode'].includes(thread.source) &&
     !thread.ephemeral && !thread.parentThreadId && !thread.attachedToThreadId && !thread.agentRole;
 }
 
 async function loadCodex(codexHome, discovery, dir) {
-  const sockets = entries(dir).filter(name => /^[a-f0-9]{64}$/.test(name)).map(name => join(dir, name)).filter(ownedSocket);
+  const sockets = codexSockets(dir);
   const sessionsRoot = join(codexHome, 'sessions');
   const sources = sockets.map(socket => withCodex(socket, codexHome, async rpc => {
     let cursor;
@@ -272,6 +295,9 @@ async function loadCodex(codexHome, discovery, dir) {
           });
           if (!result?.queuedSubmission?.id) throw new Error('No queue receipt');
         }) : null,
+        // Only conversations the inbox started can be ended from it. Archiving keeps them restorable in Codex.
+        end: thread.threadSource === inboxThreadSource ?
+          () => withCodex(socket, codexHome, send => send('thread/archive', { threadId: thread.id })) : null,
       };
     }));
     return result.flatMap(value => value.status === 'fulfilled' && value.value ? [value.value] : []);
@@ -555,7 +581,8 @@ function sessionSource(load) {
     return snapshot;
   }
 
-  return { read, cached };
+  // Dropping the snapshot makes the next caller wait for a fresh read instead of seeing a stale row.
+  return { read, cached, reset: () => { snapshot = undefined; } };
 }
 
 export function localSessions({
@@ -583,9 +610,11 @@ export function localSessions({
       const source = sources.get(id.split(':')[0]);
       if (source) return (await (fresh ? source.read() : source.cached(id))).get(id);
     },
+    forget: id => sources.get(id.split(':')[0])?.reset(),
     folders: path => path ? browseFolder(home, path) : { recent: recentFolders(home, claudeHome, claudeConfig), home: realpathSync(home) },
-    // New sessions are Claude Code background sessions. Returns the session ID once the list shows it.
-    async start({ folder, text: prompt }) {
+    // Returns the new session's ID, or null when Claude Code started it but the list does not show it yet.
+    async start({ folder, text: prompt, agent = 'claude' }) {
+      if (agent === 'codex') return startCodex(codexHome, codexSocketDir, home, folder, prompt);
       const short = await startClaude(claudeBin, home, folder, prompt);
       for (let attempt = 0; attempt < 20; attempt++) {
         const found = [...(await sources.get('claude').read()).keys()].find(id => id.startsWith('claude:' + short));

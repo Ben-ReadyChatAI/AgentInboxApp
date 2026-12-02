@@ -880,7 +880,15 @@ test('The inbox starts a session in a chosen folder and ends a background sessio
     assert.match(retry, /Keep &lt;this&gt; draft<\/textarea>/, 'The draft survives an error');
     assert.match(retry, /value="\/home\/op\/site" required checked/);
     assert.equal((await post('/sessions/new', { csrf, folder: '/home/op/work', text: '   ' })).status, 400);
-    assert.deepEqual(started, [{ folder: '/home/op/work', text: 'Fix the build' }, { folder: '/home/op/site', text: 'Keep <this> draft' }]);
+    assert.match(form, /name="agent" value="claude" required checked/, 'Claude Code is the default agent');
+    assert.equal((await post('/sessions/new', { csrf, folder: '/home/op/work', text: 'Go', agent: 'codex' })).status, 303);
+    const unknown = await post('/sessions/new', { csrf, folder: '/home/op/work', text: 'Go', agent: 'agy' });
+    assert.equal(unknown.status, 400);
+    assert.match(await unknown.text(), /Choose Claude Code or Codex\./);
+    assert.deepEqual(started, [
+      { folder: '/home/op/work', text: 'Fix the build', agent: 'claude' }, { folder: '/home/op/site', text: 'Keep <this> draft', agent: 'claude' },
+      { folder: '/home/op/work', text: 'Go', agent: 'codex' },
+    ]);
 
     assert.match(await get('/sessions/claude:bg'), /name="end" value="1"/);
     assert.doesNotMatch(await get('/sessions/claude:terminal'), /name="end"/);
@@ -897,4 +905,69 @@ test('The inbox starts a session in a chosen folder and ends a background sessio
     await new Promise(resolve => host.close(resolve));
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Codex starts a named conversation in the daemon with its defaults and ends only the ones the inbox started', { timeout: 10000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-codex-start-')));
+  const codexHome = join(home, '.codex');
+  const sockets = join(home, 'sockets');
+  mkdirSync(join(home, 'work'));
+  mkdirSync(codexHome);
+  mkdirSync(sockets);
+  symlinkSync(join(home, 'work'), join(home, 'alias'));
+  const started = randomUUID();
+  const terminal = randomUUID();
+  const calls = [];
+  const thread = (id, extra) => ({ id, cwd: join(home, 'work'), createdAt: 1795615200, source: 'vscode', canAcceptDirectInput: true, ...extra });
+  const threads = { [terminal]: thread(terminal, { source: 'cli', name: 'Terminal work' }) };
+  const serve = async (name, profile) => {
+    const server = createServer();
+    const mock = new WebSocketServer({ server });
+    mock.on('connection', client => client.on('message', raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method !== 'initialize' && method !== 'initialized') calls.push([name, method, params]);
+      if (method === 'thread/start') threads[started] = thread(started, { threadSource: params.threadSource, name: null });
+      if (method === 'thread/archive') delete threads[params.threadId];
+      const result = {
+        initialize: { codexHome: profile },
+        'thread/start': { thread: threads[started] },
+        'thread/loaded/list': { data: Object.keys(threads) },
+        'thread/read': { thread: threads[params?.threadId] },
+      }[method] ?? {};
+      if (id !== undefined) client.send(JSON.stringify({ id, result }));
+    }));
+    server.listen(join(sockets, name.repeat(64)));
+    await once(server, 'listening');
+    return () => Promise.all([new Promise(resolve => mock.close(resolve)), new Promise(resolve => server.close(resolve))]);
+  };
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-codex-other-')));
+  const closers = [await serve('a', other), await serve('b', codexHome)];
+  try {
+    const adapter = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home });
+    const id = await adapter.start({ agent: 'codex', folder: join(home, 'alias'), text: 'Fix the flaky test\nThen report back.' });
+    assert.equal(id, 'codex:' + started);
+    assert.deepEqual(calls.map(([name, method]) => name + ' ' + method), ['b thread/start', 'b thread/name/set', 'b turn/start'],
+      'A daemon for another Codex profile is skipped');
+    assert.deepEqual(calls[0][2], { cwd: join(home, 'work'), threadSource: 'agent-inbox' }, 'No model or settings override: Codex uses its defaults');
+    assert.deepEqual(calls[1][2], { threadId: started, name: 'Fix the flaky test' });
+    assert.deepEqual(calls[2][2], { threadId: started, input: [{ type: 'text', text: 'Fix the flaky test\nThen report back.', text_elements: [] }] });
+
+    const mine = await adapter.get(id, { fresh: true });
+    assert.ok(mine.deliver && mine.end, 'An inbox conversation can be messaged and ended');
+    assert.equal((await adapter.get('codex:' + terminal, { fresh: true })).end, null, 'A terminal Codex session cannot be ended from the inbox');
+    assert.ok((await adapter.list()).some(row => row.id === id), 'The phone has the list open');
+    calls.length = 0;
+    await mine.end();
+    assert.deepEqual(calls.map(([name, method, params]) => [name, method, params]), [['b', 'thread/archive', { threadId: started }]]);
+    assert.ok((await adapter.list()).some(row => row.id === id), 'The list still holds its recent snapshot');
+    adapter.forget(id);
+    assert.ok(!(await adapter.list()).some(row => row.id === id), 'After forget, the next list is read fresh');
+    await assert.rejects(adapter.start({ agent: 'codex', folder: other, text: 'Hi' }), { rejected: true, message: /inside your home folder/ });
+  } finally {
+    await Promise.all(closers.map(close => close()));
+  }
+  const empty = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home });
+  await assert.rejects(empty.start({ agent: 'codex', folder: join(home, 'work'), text: 'Hi' }), { rejected: true, message: /Codex is not running/ });
+  rmSync(home, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true });
 });
