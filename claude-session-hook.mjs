@@ -2,7 +2,7 @@ import { chmodSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { authorizedRelay, claudeRelaySocket, messageId, operatorPrompt, processStart, readRelayKey, readSessionMessage, writeClaudeMessage } from './sessions.mjs';
+import { authorizedRelay, claudeProcess, claudeRelaySocket, messageId, operatorPrompt, processStart, readRelayKey, readSessionMessage, writeClaudeMessage } from './sessions.mjs';
 
 const root = process.env.AGENT_SESSIONS_DIR || join(homedir(), '.local/state/agent-inbox-sessions');
 const key = readRelayKey(root);
@@ -12,7 +12,7 @@ if (!key || !peer || !/^[0-9a-f]{32}$/.test(token || '')) process.exit(0);
 
 const { session_id: id, hook_event_name: event } = JSON.parse(readFileSync(0, 'utf8'));
 const pid = /^(\d+)\.sock$/.exec(basename(peer))?.[1];
-const start = pid && processStart(pid, 'claude');
+const start = pid && processStart(pid, claudeProcess);
 const directory = statSync(root);
 if (event !== 'SessionStart' || !messageId.test(id || '') || !start ||
     directory.uid !== process.getuid() || (directory.mode & 0o077)) process.exit(0);
@@ -22,7 +22,7 @@ const recordPath = join(profile, 'sessions', pid + '.json');
 const current = () => {
   try {
     const record = JSON.parse(readFileSync(recordPath, 'utf8'));
-    return processStart(pid, 'claude') === start && record.sessionId === id &&
+    return processStart(pid, claudeProcess) === start && record.sessionId === id &&
       String(record.procStart) === start && record.messagingSocketPath === peer;
   } catch { return false; }
 };

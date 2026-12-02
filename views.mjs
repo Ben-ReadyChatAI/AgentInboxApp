@@ -84,6 +84,7 @@ const icons = {
   send: '<path d="M12 19V5.5m-6 6 6-6 6 6"/>',
   photo: '<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.75"/><path d="m20.5 15.5-4.2-4.2a1 1 0 0 0-1.4 0L7 19"/>',
   close: '<path d="m7 7 10 10M17 7 7 17"/>',
+  plus: '<path d="M12 5.5v13M5.5 12h13"/>',
 };
 const icon = (name, className = 'icon') => `<svg class="${className}" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 const emptyState = (name, text) => `<div class="empty-state">${icon(name, 'empty-icon')}<p class="empty">${text}</p></div>`;
@@ -161,12 +162,15 @@ export function inbox(view, content, revision, showSessions = false) {
     <p class="sync" id="sync" role="status" hidden><span class="sync-spinner" aria-hidden="true"></span><span></span></p>
     <header class="masthead">
       <h1>${tabTitles[view]}</h1>
-      ${roundLink('/settings', 'more', 'Settings')}
+      <div class="nav-actions">
+        ${view === 'sessions' ? roundLink('/sessions/new', 'plus', 'New session') : ''}
+        ${roundLink('/settings', 'more', 'Settings')}
+      </div>
     </header>
     <nav aria-label="Inbox" class="tabs glass">
+      ${showSessions ? tab('/sessions', 'sessions') : ''}
       ${tab('/', 'pending')}
       ${tab('/?view=answered', 'answered')}
-      ${showSessions ? tab('/sessions', 'sessions') : ''}
     </nav>
     <section data-queue data-revision="${escape(revision)}" aria-label="${view === 'sessions' ? 'Session list' : view === 'channels' ? 'Channel list' : 'Question list'}">
       ${content}
@@ -230,7 +234,7 @@ function sessionRows(sessions) {
 
 export function sessionList(sessions) {
   if (sessions === null) return `<h2>Open coding sessions</h2>${emptyState('sessions', 'The session connection is unavailable. The list will retry.')}`;
-  if (!sessions.length) return `<h2>Open coding sessions</h2>${emptyState('sessions', 'Open Codex, Claude Code, OpenCode, or Antigravity on your computer to see a session here.')}`;
+  if (!sessions.length) return `<h2>Open coding sessions</h2>${emptyState('sessions', 'Tap + to start a Claude Code session, or open Codex, Claude Code, OpenCode, or Antigravity on your computer.')}`;
   const favorites = sessions.filter(item => item.favorite);
   const others = sessions.filter(item => !item.favorite);
   return `${favorites.length ? `<h2>Favorites</h2>${sessionRows(favorites)}` : ''}
@@ -285,7 +289,7 @@ export function sessionReply(item) {
     </div>`;
 }
 
-export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft, suggestions = '' } = {}) {
+export function sessionDetail(item, content, revision, csrf, id, { receipt, error, draft, renameError, nicknameDraft, suggestions = '', endError } = {}) {
   const title = item.nickname || item.title;
   const path = `/sessions/${escape(item.id)}`;
   return page(title + ' · Agent Inbox', `<main class="detail">
@@ -298,7 +302,7 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
         <button type="submit" class="round glass favorite"${item.favorite ? ' aria-pressed="true"' : ' aria-pressed="false"'}>${icon('star')}<span class="visually-hidden">Favorite</span></button>
       </form>
       <details class="session-rename"${renameError ? ' open' : ''}>
-        <summary id="rename-session" class="round glass">${icon('more')}<span class="visually-hidden">Rename</span></summary>
+        <summary id="rename-session" class="round glass">${icon('more')}<span class="visually-hidden">${item.canEnd ? 'Rename or end session' : 'Rename'}</span></summary>
         <form method="post" action="${path}" aria-labelledby="rename-session" class="glass">
           ${csrfField(csrf)}<label for="session-nickname">Session nickname</label>
           <input type="text" id="session-nickname" name="nickname" maxlength="${sessionNicknameLimit}"
@@ -307,6 +311,8 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
           ${renameError ? `<p class="error" id="nickname-error">${escape(renameError)}</p>` : ''}
           <p class="meta" id="nickname-help">Leave blank to use the original session name.</p>
           <button type="submit" class="primary">Save nickname</button>
+          ${item.canEnd ? `<button type="submit" name="end" value="1" class="end-session" aria-describedby="end-help">End session</button>
+          <p class="meta" id="end-help">Stops this background session. Its conversation is kept.</p>` : ''}
         </form>
       </details>
       </div>
@@ -315,6 +321,7 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
     <p class="error toast glass" id="queue-status" role="status" hidden></p>
     ${receipt ? `<p class="meta compose" role="status">${receipt === 'accepted' ? 'Submitted to the session.' : unconfirmedDelivery}</p>` : ''}
     ${error ? `<p class="error compose" id="session-error" role="alert">${escape(error)}</p>` : ''}
+    ${endError ? `<p class="error compose" role="alert">${escape(endError)}</p>` : ''}
     <dialog class="lightbox" data-lightbox aria-label="Image">
       <form method="dialog"><button class="round glass">${icon('close')}<span class="visually-hidden">Close</span></button></form>
       <img alt="">
@@ -333,9 +340,62 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
       <textarea id="session-message" name="text" rows="1" required maxlength="4000" placeholder="Message"
         ${error ? 'aria-describedby="session-error"' : ''}>${escape(draft || '')}</textarea>
       <button type="submit" class="primary send">${icon('send')}<span class="visually-hidden">Send</span></button>
-    </form>` : item.provider === 'Antigravity' ?
+    </form>` : item.provider === 'Kimi' ?
+      '<p class="meta compose">Only Kimi sessions started from the inbox take messages here. Continue this one in Kimi on the computer.</p>' :
+      item.provider === 'Antigravity' ?
       '<p class="meta compose">Reply through <a href="https://antigravity.google.com/">Antigravity Remote Control</a>.</p>' :
       '<p class="meta compose">This session is read only until its connection supports replies.</p>'}
+  </main>`);
+}
+
+const folderName = path => path.split('/').filter(Boolean).at(-1) || path;
+const homePath = (path, home) => home && (path === home || path.startsWith(home + '/')) ? '~' + path.slice(home.length) : path;
+const browseHref = path => '/sessions/new?path=' + encodeURIComponent(path);
+
+// Starting a session: pick a folder (recent ones first, or browse), then write the first message.
+// Kimi's prompt mode approves every action itself, so the choice says so.
+const agents = { claude: ['Claude Code'], codex: ['Codex'], kimi: ['Kimi', 'Runs every step without asking first'] };
+
+export function newSession(csrf, { recent = [], home = '', browse, selected, draft = '', error = '', agent = 'claude' } = {}) {
+  const chosen = selected || browse?.path || recent[0]?.path;
+  const option = (path, detail, index) => `<div class="choice">
+      <input id="folder-${index}" type="radio" name="folder" value="${escape(path)}" required${path === chosen ? ' checked' : ''}>
+      <label for="folder-${index}">${escape(folderName(path))}<span class="meta">${detail}</span></label>
+    </div>`;
+  const folders = browse ? `<fieldset><legend>Folder</legend>
+      <div class="group">${option(browse.path, escape(homePath(browse.path, home)), 0)}</div>
+    </fieldset>
+    ${browse.parent || browse.folders.length ? `<h2>Open a folder inside</h2>
+    <ul class="queue folder-browser">
+      ${browse.parent ? `<li><a href="${escape(browseHref(browse.parent))}"><span class="row-head"><span>Up to ${escape(folderName(browse.parent))}</span></span></a></li>` : ''}
+      ${browse.folders.map(name => `<li><a href="${escape(browseHref(browse.path + '/' + name))}"><span class="row-head"><span>${escape(name)}</span></span></a></li>`).join('')}
+    </ul>` : ''}
+    <p class="meta"><a href="/sessions/new">Show recent folders</a></p>` : `<fieldset><legend>Recent folders</legend>
+      ${recent.length ? `<div class="group">${recent.map((folder, index) =>
+        option(folder.path, `${escape(homePath(folder.path, home))} · ${age(folder.usedAt)}`, index)).join('')}</div>` :
+        '<p class="meta">No sessions have run in a folder yet.</p>'}
+    </fieldset>
+    <p class="meta"><a href="${escape(browseHref(home || '/'))}">Browse for another folder</a></p>`;
+  return page('New session · Agent Inbox', `<main class="detail">
+    <header class="nav-bar">${backLink('/sessions', 'Back to sessions')}<h1 class="channel-title">New session</h1></header>
+    <form class="answer-form new-session" method="post" action="/sessions/new" data-native="1">
+      ${csrfField(csrf)}
+      ${error ? `<p class="error" id="start-error" role="alert">${escape(error)}</p>` : ''}
+      ${folders}
+      <fieldset><legend>Agent</legend>
+        <div class="group">${Object.entries(agents).map(([value, [label, note]]) => `<div class="choice">
+          <input id="agent-${value}" type="radio" name="agent" value="${value}" required${value === agent ? ' checked' : ''}>
+          <label for="agent-${value}"><img class="session-icon" src="/icons/session-${value}.png" alt="" width="24" height="24"><span>${label}${note ? `<span class="meta">${note}</span>` : ''}</span></label>
+        </div>`).join('')}</div>
+      </fieldset>
+      <label for="first-message">First message</label>
+      <div class="group">
+        <textarea id="first-message" name="text" rows="4" required maxlength="4000"
+          placeholder="What should it work on?"${error ? ' aria-describedby="start-error"' : ''}>${escape(draft)}</textarea>
+      </div>
+      <p class="meta">Starts the session in the background on your computer, with that agent's default settings. It keeps running after you close the inbox.</p>
+      <button type="submit" class="primary">Start session</button>
+    </form>
   </main>`);
 }
 

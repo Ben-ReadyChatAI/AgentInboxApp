@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createApp } from './server.mjs';
@@ -262,7 +263,7 @@ with open(sys.argv[1], 'a') as locked, open(sys.argv[2]) as unlocked:
 `, lock, join(presence, stale + '.lock')], { stdio: ['ignore', 'pipe', 'inherit'] });
   const lines = createInterface({ input: child.stdout });
   const socket = join(root, 'bridge.sock');
-  const providers = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root });
+  const providers = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root, kimiHome: root });
   const host = createSessionHost({ providers });
   try {
     assert.equal((await once(lines, 'line'))[0], 'ready');
@@ -592,7 +593,7 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
   try {
     server.listen(join(root, 'a'.repeat(64)));
     await once(server, 'listening');
-    const adapter = localSessions({ root, agyHome: root, codexHome: root, claudeHome: root, codexSocketDir: root });
+    const adapter = localSessions({ root, agyHome: root, codexHome: root, claudeHome: root, codexSocketDir: root, kimiHome: root });
     const session = await adapter.get('codex:' + id);
     assert.equal(session.request, 'Review test failures.');
     assert.equal(session.topic, 'Review test failures.');
@@ -690,9 +691,10 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
   const lines = createInterface({ input: child.stdout });
   try {
     assert.equal((await once(lines, 'line'))[0], 'ready');
-    const adapter = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root });
+    const adapter = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root, kimiHome: root });
     const item = await adapter.get('claude:' + id);
     assert.ok(item?.deliver);
+    assert.equal(item.end, null, 'A terminal session is ended in its terminal');
     assert.equal(item.title, 'Review fixture build');
     assert.equal(item.request, 'Review the fixture build output.');
     assert.equal(item.summary, 'Reviewed the first build.');
@@ -721,5 +723,345 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
       await exit;
     }
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Starting a session uses a folder inside home, lists the background session, and stops it by its short ID', { timeout: 20000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-start-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-outside-')));
+  const claudeHome = join(home, '.claude');
+  const at = name => join(home, name);
+  for (const dir of ['work/api', 'work/.cache', 'old', 'fresh', 'untrusted', '.claude/sessions']) mkdirSync(at(dir), { recursive: true });
+  writeFileSync(at('work/notes.txt'), '');
+  symlinkSync(at('work'), at('alias'));
+  symlinkSync(outside, at('escape'));
+  const transcripts = path => join(claudeHome, 'projects', path.replace(/[^a-zA-Z0-9]/g, '-'));
+  const used = [[at('old'), 1000], [at('alias'), 2000], [at('work'), 3000], [at('fresh'), 4000], [outside, 5000], [at('gone'), 6000]];
+  for (const [path, seconds] of used) {
+    mkdirSync(transcripts(path), { recursive: true });
+    utimesSync(transcripts(path), seconds, seconds);
+  }
+  const claudeConfig = at('claude.json');
+  writeFileSync(claudeConfig, JSON.stringify({
+    projects: Object.fromEntries([...used.map(([path]) => path), at('untrusted')].map(path => [path, {}])),
+  }));
+  const log = join(outside, 'calls.log');
+  const sessionId = randomUUID();
+  const short = sessionId.slice(0, 8);
+  const claudeBin = join(outside, 'claude');
+  writeFileSync(claudeBin, `#!/bin/sh
+printf '%s|' "$(pwd -P)" "$@" >> '${log}'; echo >> '${log}'
+case "$1" in
+  --bg) if [ "$(pwd -P)" = '${at('untrusted')}' ]; then echo 'Workspace not trusted. Run claude there once.' >&2; exit 1; fi
+        echo 'Starting background service…'; echo 'backgrounded · ${short} · demo' ;;
+  stop) echo "stopped $2" ;;
+esac
+`, { mode: 0o755 });
+  // A background session runs the versioned binary, so its process name is a version number.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    process.title = '2.1.334';
+    const [file, sessionId, cwd] = process.argv.slice(1);
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    writeFileSync(file.replace('PID', process.pid), JSON.stringify({
+      pid: process.pid, procStart, sessionId, cwd, entrypoint: 'cli', kind: 'bg', status: 'busy', startedAt: Date.now(),
+    }));
+    console.log('ready');
+    setInterval(() => {}, 1000);
+  `, join(claudeHome, 'sessions', 'PID.json'), sessionId, at('work')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout });
+  try {
+    assert.equal((await once(lines, 'line'))[0], 'ready');
+    const adapter = localSessions({
+      root: home, home, claudeHome, claudeConfig, claudeBin, agyHome: home, codexHome: home, codexSocketDir: home, kimiHome: home });
+    const { recent, home: shownHome } = adapter.folders();
+    assert.equal(shownHome, home);
+    assert.deepEqual(recent.map(folder => folder.path), [at('fresh'), at('work'), at('old')],
+      'Newest first; an alias counts once; folders outside home, missing or never used are left out');
+    assert.equal(recent[1].usedAt, 3_000_000);
+    assert.deepEqual(adapter.folders(home), { path: home, parent: null, folders: ['alias', 'fresh', 'old', 'untrusted', 'work'] },
+      'Browsing hides files, hidden folders and links that lead outside home');
+    assert.deepEqual(adapter.folders(at('alias')), { path: at('work'), parent: home, folders: ['api'] });
+    for (const path of [outside, at('escape'), at('gone'), 'work', at('work/notes.txt')]) {
+      assert.throws(() => adapter.folders(path), { rejected: true, message: /inside your home folder/ }, path);
+    }
+
+    assert.equal(await adapter.start({ folder: at('alias'), text: '--help me fix the build' }), 'claude:' + sessionId);
+    await assert.rejects(adapter.start({ folder: at('untrusted'), text: 'Hi' }), { rejected: true, message: /not been trusted/ });
+    await assert.rejects(adapter.start({ folder: outside, text: 'Hi' }), { rejected: true, message: /inside your home folder/ });
+    const item = await adapter.get('claude:' + sessionId, { fresh: true });
+    assert.equal(item.state, 'Busy');
+    assert.ok(item.end, 'A background session can be ended');
+    await item.end();
+    const calls = readFileSync(log, 'utf8').trim().split('\n');
+    assert.deepEqual(calls.slice(0, 2), [`${at('work')}|--bg|--|--help me fix the build|`, `${at('untrusted')}|--bg|--|Hi|`],
+      'The message follows --, so text that looks like an option stays the prompt');
+    assert.match(calls[2], new RegExp(`\\|stop\\|${short}\\|$`));
+    assert.equal(calls.length, 3, 'A folder outside home never reaches Claude Code');
+  } finally {
+    lines.close();
+    if (child.exitCode === null) {
+      const exit = once(child, 'exit');
+      child.kill();
+      await exit;
+    }
+    rmSync(home, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('The inbox starts a session in a chosen folder and ends a background session', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'inbox-new-session-'));
+  const socket = join(root, 'bridge.sock');
+  const started = [];
+  const ended = [];
+  const session = id => ({ id, title: id, project: 'work', state: 'Idle', method: 'queue', reply: 'Ready.', replyAt: Date.now(), async deliver() {} });
+  const sessions = [{ ...session('claude:bg'), async end() { ended.push('claude:bg'); } }, session('claude:terminal')];
+  const refuse = message => Object.assign(new Error(message), { rejected: true });
+  const host = createSessionHost({
+    providers: {
+      list: async () => sessions,
+      get: async id => sessions.find(entry => entry.id === id),
+      folders: path => {
+        if (!path) {
+          return { home: '/home/op', recent: [
+            { path: '/home/op/work', usedAt: Date.now() - 3_600_000 }, { path: '/home/op/site', usedAt: Date.now() - 172_800_000 },
+          ] };
+        }
+        if (path === '/home/op/work') return { path, parent: '/home/op', folders: ['api', 'web <b>'] };
+        throw refuse('Choose a folder inside your home folder.');
+      },
+      async start(request) {
+        started.push(request);
+        if (request.folder === '/home/op/site') throw refuse('Claude Code has not been trusted in this folder yet.');
+        return 'claude:bg';
+      },
+    },
+  });
+  const app = createApp({ OPERATOR_KEY: operator, DATABASE_PATH: join(root, 'inbox.sqlite'), INBOX_ORIGIN: origin, AGENT_SESSIONS_SOCKET: socket });
+  try {
+    host.listen(socket);
+    await once(host, 'listening');
+    app.server.listen(0, '127.0.0.1');
+    await once(app.server, 'listening');
+    const base = 'http://127.0.0.1:' + app.server.address().port;
+    const login = await fetch(base + '/login', {
+      method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams({ key: operator, next: '/sessions/new' }),
+    });
+    assert.equal(login.headers.get('location'), '/sessions/new');
+    const Cookie = login.headers.get('set-cookie').split(';')[0];
+    const get = async path => (await fetch(base + path, { headers: { Cookie } })).text();
+
+    assert.match(await get('/sessions'), /href="\/sessions\/new"/);
+    const form = await get('/sessions/new');
+    assert.match(form, /value="\/home\/op\/work" required checked/, 'The most recent folder is chosen by default');
+    assert.match(form, /~\/work · <time/);
+    assert.match(form, /href="\/sessions\/new\?path=%2Fhome%2Fop"/);
+    const browse = await get('/sessions/new?path=%2Fhome%2Fop%2Fwork');
+    assert.match(browse, /value="\/home\/op\/work" required checked/);
+    assert.match(browse, /href="\/sessions\/new\?path=%2Fhome%2Fop%2Fwork%2Fapi"/);
+    assert.match(browse, /web &lt;b&gt;/);
+    assert.match(browse, /Up to op/);
+    assert.match(await get('/sessions/new?path=%2Fetc'), /Choose a folder inside your home folder\./);
+
+    const csrf = /name="csrf" value="([^"]+)"/.exec(form)[1];
+    const post = (path, body) => fetch(base + path, {
+      method: 'POST', redirect: 'manual', headers: { Cookie, Origin: origin }, body: new URLSearchParams(body),
+    });
+    assert.equal((await post('/sessions/new', { csrf: 'bad', folder: '/home/op/work', text: 'Go' })).status, 403);
+    const ok = await post('/sessions/new', { csrf, folder: '/home/op/work', text: '  Fix the build  ' });
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get('location'), '/sessions/claude:bg');
+    const untrusted = await post('/sessions/new', { csrf, folder: '/home/op/site', text: 'Keep <this> draft' });
+    assert.equal(untrusted.status, 409);
+    const retry = await untrusted.text();
+    assert.match(retry, /has not been trusted in this folder yet/);
+    assert.match(retry, /Keep &lt;this&gt; draft<\/textarea>/, 'The draft survives an error');
+    assert.match(retry, /value="\/home\/op\/site" required checked/);
+    assert.equal((await post('/sessions/new', { csrf, folder: '/home/op/work', text: '   ' })).status, 400);
+    assert.match(form, /name="agent" value="claude" required checked/, 'Claude Code is the default agent');
+    assert.equal((await post('/sessions/new', { csrf, folder: '/home/op/work', text: 'Go', agent: 'codex' })).status, 303);
+    const unknown = await post('/sessions/new', { csrf, folder: '/home/op/work', text: 'Go', agent: 'agy' });
+    assert.equal(unknown.status, 400);
+    assert.match(await unknown.text(), /Choose Claude Code, Codex or Kimi\./);
+    assert.deepEqual(started, [
+      { folder: '/home/op/work', text: 'Fix the build', agent: 'claude' }, { folder: '/home/op/site', text: 'Keep <this> draft', agent: 'claude' },
+      { folder: '/home/op/work', text: 'Go', agent: 'codex' },
+    ]);
+
+    assert.match(await get('/sessions/claude:bg'), /name="end" value="1"/);
+    assert.doesNotMatch(await get('/sessions/claude:terminal'), /name="end"/);
+    // The End button shares the options form with the nickname field, so ending must win over renaming.
+    const stopped = await post('/sessions/claude:bg', { csrf, nickname: '', end: '1' });
+    assert.equal(stopped.status, 303);
+    assert.equal(stopped.headers.get('location'), '/sessions');
+    assert.deepEqual(ended, ['claude:bg']);
+    const refused = await post('/sessions/claude:terminal', { csrf, nickname: '', end: '1' });
+    assert.equal(refused.status, 409);
+    assert.match(await refused.text(), /cannot be ended from the inbox/);
+  } finally {
+    await app.close();
+    await new Promise(resolve => host.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Codex starts a named conversation in the daemon with its defaults and ends only the ones the inbox started', { timeout: 10000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-codex-start-')));
+  const codexHome = join(home, '.codex');
+  const sockets = join(home, 'sockets');
+  mkdirSync(join(home, 'work'));
+  mkdirSync(codexHome);
+  mkdirSync(sockets);
+  symlinkSync(join(home, 'work'), join(home, 'alias'));
+  const started = randomUUID();
+  const terminal = randomUUID();
+  const calls = [];
+  const thread = (id, extra) => ({ id, cwd: join(home, 'work'), createdAt: 1795615200, source: 'vscode', canAcceptDirectInput: true, ...extra });
+  const threads = { [terminal]: thread(terminal, { source: 'cli', name: 'Terminal work' }) };
+  const serve = async (name, profile) => {
+    const server = createServer();
+    const mock = new WebSocketServer({ server });
+    mock.on('connection', client => client.on('message', raw => {
+      const { id, method, params } = JSON.parse(raw);
+      if (method !== 'initialize' && method !== 'initialized') calls.push([name, method, params]);
+      if (method === 'thread/start') threads[started] = thread(started, { threadSource: params.threadSource, name: null });
+      if (method === 'thread/archive') delete threads[params.threadId];
+      const result = {
+        initialize: { codexHome: profile },
+        'thread/start': { thread: threads[started] },
+        'thread/loaded/list': { data: Object.keys(threads) },
+        'thread/read': { thread: threads[params?.threadId] },
+      }[method] ?? {};
+      if (id !== undefined) client.send(JSON.stringify({ id, result }));
+    }));
+    server.listen(join(sockets, name.repeat(64)));
+    await once(server, 'listening');
+    return () => Promise.all([new Promise(resolve => mock.close(resolve)), new Promise(resolve => server.close(resolve))]);
+  };
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-codex-other-')));
+  const closers = [await serve('a', other), await serve('b', codexHome)];
+  try {
+    const adapter = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home, kimiHome: home });
+    const id = await adapter.start({ agent: 'codex', folder: join(home, 'alias'), text: 'Fix the flaky test\nThen report back.' });
+    assert.equal(id, 'codex:' + started);
+    assert.deepEqual(calls.map(([name, method]) => name + ' ' + method), ['b thread/start', 'b thread/name/set', 'b turn/start'],
+      'A daemon for another Codex profile is skipped');
+    assert.deepEqual(calls[0][2], { cwd: join(home, 'work'), threadSource: 'agent-inbox' }, 'No model or settings override: Codex uses its defaults');
+    assert.deepEqual(calls[1][2], { threadId: started, name: 'Fix the flaky test' });
+    assert.deepEqual(calls[2][2], { threadId: started, input: [{ type: 'text', text: 'Fix the flaky test\nThen report back.', text_elements: [] }] });
+
+    const mine = await adapter.get(id, { fresh: true });
+    assert.ok(mine.deliver && mine.end, 'An inbox conversation can be messaged and ended');
+    assert.equal((await adapter.get('codex:' + terminal, { fresh: true })).end, null, 'A terminal Codex session cannot be ended from the inbox');
+    assert.ok((await adapter.list()).some(row => row.id === id), 'The phone has the list open');
+    calls.length = 0;
+    await mine.end();
+    assert.deepEqual(calls.map(([name, method, params]) => [name, method, params]), [['b', 'thread/archive', { threadId: started }]]);
+    assert.ok((await adapter.list()).some(row => row.id === id), 'The list still holds its recent snapshot');
+    adapter.forget(id);
+    assert.ok(!(await adapter.list()).some(row => row.id === id), 'After forget, the next list is read fresh');
+    await assert.rejects(adapter.start({ agent: 'codex', folder: other, text: 'Hi' }), { rejected: true, message: /inside your home folder/ });
+  } finally {
+    await Promise.all(closers.map(close => close()));
+  }
+  const empty = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home, kimiHome: home });
+  await assert.rejects(empty.start({ agent: 'codex', folder: join(home, 'work'), text: 'Hi' }), { rejected: true, message: /Codex is not running/ });
+  rmSync(home, { recursive: true, force: true });
+  rmSync(other, { recursive: true, force: true });
+});
+
+test('Kimi runs one turn at a time on sessions the inbox started and lists other recent sessions read only', { timeout: 20000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-kimi-')));
+  const kimiHome = join(home, '.kimi-code');
+  const work = join(home, 'work');
+  const log = join(home, 'kimi-calls.log');
+  for (const dir of [work, join(kimiHome, 'locks', 'sessions')]) mkdirSync(dir, { recursive: true });
+  const index = join(kimiHome, 'session_index.jsonl');
+  // Sessions made on the computer: one recent, one two days old, one archived.
+  const computer = (name, updatedAt, archived = false) => {
+    const sessionId = 'session_' + randomUUID();
+    const sessionDir = join(kimiHome, 'sessions', 'wd_work', sessionId);
+    mkdirSync(join(sessionDir, 'agents', 'main'), { recursive: true });
+    writeFileSync(join(sessionDir, 'state.json'), JSON.stringify({ id: sessionId, cwd: work, archived, title: name, createdAt: updatedAt, updatedAt }));
+    writeFileSync(join(sessionDir, 'agents', 'main', 'wire.jsonl'), '');
+    utimesSync(join(sessionDir, 'state.json'), updatedAt / 1000, updatedAt / 1000);
+    appendFileSync(index, JSON.stringify({ sessionId, sessionDir, workDir: work }) + '\n');
+    return 'kimi:' + sessionId.slice(8);
+  };
+  const recent = computer('Recent computer work', Date.now() - 3_600_000);
+  const old = computer('Old computer work', Date.now() - 2 * 86_400_000);
+  const archived = computer('Archived work', Date.now() - 60_000, true);
+  // Stands in for the Kimi CLI: writes what Kimi writes and holds the session lock while it works.
+  const kimiBin = join(home, 'kimi');
+  writeFileSync(kimiBin, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+process.title = 'kimi-code';
+const home = ${JSON.stringify(kimiHome)}, args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const prompt = args.find(arg => arg.startsWith('--prompt=')).slice(9);
+const id = args.includes('-r') ? args[args.indexOf('-r') + 1] : 'session_' + crypto.randomUUID();
+const dir = path.join(home, 'sessions', 'wd_work', id), wire = path.join(dir, 'agents', 'main', 'wire.jsonl');
+const lock = path.join(home, 'locks', 'sessions', id + '.lock');
+const add = entry => fs.appendFileSync(wire, JSON.stringify({ ...entry, time: Date.now() }) + '\\n');
+fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+if (!args.includes('-r')) {
+  fs.mkdirSync(path.dirname(wire), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ id, cwd: process.cwd(), archived: false, createdAt: Date.now(), updatedAt: Date.now() }));
+  fs.appendFileSync(path.join(home, 'session_index.jsonl'), JSON.stringify({ sessionId: id, sessionDir: dir, workDir: process.cwd() }) + '\\n');
+}
+add({ type: 'turn.prompt', input: [{ type: 'text', text: prompt }], origin: { kind: 'user' } });
+setTimeout(() => {
+  add({ type: 'context.append_loop_event', event: { type: 'content.part', part: { type: 'think', think: 'private' } } });
+  add({ type: 'context.append_loop_event', event: { type: 'content.part', part: { type: 'text', text: 'Done: ' + prompt.split('\\n')[0] } } });
+  add({ type: 'turn.ended', reason: 'completed' });
+  fs.rmSync(lock);
+}, prompt.startsWith('slow') ? 3000 : 100);
+`, { mode: 0o755 });
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  delete process.env.XDG_RUNTIME_DIR; // Run turns as plain child processes instead of systemd services.
+  const adapter = localSessions({ root: home, home, kimiHome, kimiBin, claudeHome: home, codexHome: home, codexSocketDir: home, agyHome: home });
+  const settled = async (id, check) => {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const row = await adapter.get(id, { fresh: true });
+      if (check(row)) return row;
+      await sleep(100);
+    }
+    assert.fail('Kimi did not settle for ' + id);
+  };
+  const calls = () => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  try {
+    const id = await adapter.start({ agent: 'kimi', folder: work, text: '--fix the build\nthen report' });
+    assert.match(id, /^kimi:[0-9a-f-]{36}$/);
+    assert.deepEqual(calls()[0], { cwd: work, args: ['--prompt=--fix the build\nthen report', '--output-format', 'stream-json'] },
+      'The prompt is one --prompt= argument, so text that looks like an option stays the prompt');
+    const done = await settled(id, row => row?.reply);
+    assert.equal(done.title, '--fix the build');
+    assert.equal(done.reply, 'Done: --fix the build', 'Thinking is not shown as a reply');
+    assert.equal(done.state, 'Idle');
+    assert.ok(done.deliver && done.end, 'A session the inbox started takes messages and can be ended');
+
+    const listed = await adapter.list();
+    const computerRow = listed.find(row => row.id === recent);
+    assert.equal(computerRow?.title, 'Recent computer work');
+    assert.equal(computerRow.deliver, null, 'A session from the computer is read only');
+    assert.equal(computerRow.end, null);
+    assert.ok(!listed.some(row => [old, archived].includes(row.id)), 'Old and archived sessions are left out');
+
+    await done.deliver('slow down', randomUUID(), ['/state/uploads/k-1.png']);
+    const busy = await settled(id, row => row?.state === 'Busy');
+    assert.deepEqual(calls()[1].args, ['-r', 'session_' + id.slice(5),
+      '--prompt=slow down\n[Image attached by the operator: /state/uploads/k-1.png — open it to view it]', '--output-format', 'stream-json']);
+    await assert.rejects(busy.deliver('Another', randomUUID()), { rejected: true, message: /still working on the last message/ });
+    const pid = JSON.parse(readFileSync(join(kimiHome, 'locks', 'sessions', 'session_' + id.slice(5) + '.lock'), 'utf8')).pid;
+    await busy.end();
+    await settled(id, row => row === undefined);
+    for (let attempt = 0; attempt < 50 && existsSync('/proc/' + pid); attempt++) await sleep(100);
+    assert.ok(!existsSync('/proc/' + pid), 'Ending stops the turn the inbox was running');
+    assert.equal(calls().length, 2, 'The refused message never reached Kimi');
+  } finally {
+    if (runtime !== undefined) process.env.XDG_RUNTIME_DIR = runtime;
+    rmSync(home, { recursive: true, force: true });
   }
 });

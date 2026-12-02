@@ -5,13 +5,13 @@ import { dirname } from 'node:path';
 import { deliverPush, deliverTelegram, subscriptionFrom, watchSessions } from './notifications.mjs';
 import { imageType, imageTypes, readRelayKey, sessionImageLimit, sessionImagePath, sessionPath, sessionRequest, sessionUploadLimit } from './sessions.mjs';
 import { channelPath, fail, namePattern, openStore, questionPath } from './store.mjs';
-import { channelDetail, channelFragment, channelList, inbox, login, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings, suggestionChips } from './views.mjs';
+import { channelDetail, channelFragment, channelList, inbox, login, newSession, offersReuse, page, questionDetail, queueFragment, reusePrefix, sessionDetail, sessionList, sessionReply, settings, suggestionChips } from './views.mjs';
 
 const hash = value => createHash('sha256').update(value).digest();
 const secret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const agentName = new RegExp('^' + namePattern + '$');
 const validNext = path => questionPath.test(path || '') || channelPath.test(path || '') ||
-  sessionPath.test(path || '') || path === '/channels' || path === '/sessions' || path === '/settings';
+  sessionPath.test(path || '') || path === '/channels' || path === '/sessions' || path === '/sessions/new' || path === '/settings';
 const sessionAge = 30 * 24 * 3600;
 const publicFiles = new Map(Object.entries({
   '/app.css': 'text/css; charset=utf-8',
@@ -26,6 +26,7 @@ const publicFiles = new Map(Object.entries({
   '/icons/session-codex.png': 'image/png',
   '/icons/session-opencode.png': 'image/png',
   '/icons/session-agy.png': 'image/png',
+  '/icons/session-kimi.png': 'image/png',
 }).map(([path, type]) => [path, { type, content: readFileSync(new URL('./public' + path, import.meta.url)) }]));
 
 export function createApp(env) {
@@ -219,6 +220,37 @@ export function createApp(env) {
       return renderFragment(req, res, content, revision => inbox('sessions', content, revision, true));
     }
 
+    if (sessionSocket && path === '/sessions/new' && (get || post)) {
+      const folders = (folder = '') => sessionRequest(sessionSocket, '/folders' + (folder ? '?path=' + encodeURIComponent(folder) : ''))
+        .catch(error => ({ error: error.status === 400 ? error.message : 'Folders are unavailable right now.' }));
+      // After an error the page reopens on the chosen folder, so the choice is kept wherever it came from.
+      const render = async (status, { folder, ...options }) => {
+        const recent = await folders();
+        const browse = folder ? await folders(folder) : undefined;
+        return html(res, status, newSession(csrf, {
+          recent: recent.recent, home: recent.home, browse: browse?.error ? undefined : browse,
+          ...options, error: options.error || recent.error || browse?.error,
+        }));
+      };
+      if (get) return render(200, { folder: url.searchParams.get('path') || '' });
+      const form = await readForm(req);
+      if (form.get('csrf') !== csrf) fail(403, 'Refresh and try again.');
+      const folder = form.get('folder') || '';
+      const draft = form.get('text') || '';
+      const agent = form.get('agent') || 'claude';
+      try {
+        // Starting waits for Claude Code to report the session and for the session list to show it.
+        const { id } = await sessionRequest(sessionSocket, '/start', { folder, text: draft, agent }, undefined, { timeout: 60_000 });
+        return redirect(res, id ? '/sessions/' + id : '/sessions');
+      } catch (error) {
+        const known = error.status && error.status < 500;
+        return render(known ? error.status : 503, {
+          folder, selected: folder, draft, agent,
+          error: known ? error.message : 'Claude Code did not confirm the new session. Check the session list before trying again.',
+        });
+      }
+    }
+
     const picture = sessionSocket && get && sessionImagePath.test(path);
     if (picture) {
       const bytes = await sessionRequest(sessionSocket, path, undefined, undefined, { bytes: true }).catch(error => {
@@ -259,6 +291,16 @@ export function createApp(env) {
       if (form.has('favorite')) {
         store.favoriteSession(item.id, form.get('favorite') === '1');
         return redirect(res, path);
+      }
+
+      if (form.has('end')) {
+        try {
+          await sessionRequest(sessionSocket, path + '/end', {}, undefined, { timeout: 25_000 });
+        } catch (error) {
+          const endError = error.status && error.status < 500 ? error.message : 'The session did not confirm it ended. Check the session list.';
+          return html(res, error.status || 503, sessionDetail(item, content, '', csrf, randomUUID(), { endError }));
+        }
+        return redirect(res, '/sessions');
       }
 
       if (form.has('nickname')) {

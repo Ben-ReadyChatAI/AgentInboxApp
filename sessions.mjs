@@ -4,10 +4,11 @@ import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 
-export const sessionIdPattern = /^(codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120}$/;
-export const sessionPath = /^\/sessions\/((?:codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120})$/;
+export const sessionIdPattern = /^(codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120}$/;
+export const sessionPath = /^\/sessions\/((?:codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120})$/;
 // Images are addressed by an opaque reference the bridge computes, never by their file path.
-export const sessionImagePath = /^\/sessions\/((?:codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120})\/images\/([A-Za-z0-9_-]{43})$/;
+export const sessionImagePath = /^\/sessions\/((?:codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120})\/images\/([A-Za-z0-9_-]{43})$/;
+export const sessionEndPath = /^\/sessions\/((?:codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120})\/end$/;
 export const sessionImageLimit = 4;
 export const sessionUploadLimit = 12 * 1024 * 1024;
 export const imageTypes = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
@@ -31,10 +32,14 @@ export function authorizedRelay(req, key) {
     timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(key, 'hex')));
 }
 
+// Background sessions run the versioned binary directly, so their process name is the version number.
+export const claudeProcess = /^(?:claude|\d+\.\d+\.\d+)$/;
+
 export function processStart(pid, name) {
   try {
     const root = '/proc/' + pid;
-    if (statSync(root).uid !== process.getuid() || readFileSync(join(root, 'comm'), 'utf8').trim() !== name) return '';
+    const comm = readFileSync(join(root, 'comm'), 'utf8').trim();
+    if (statSync(root).uid !== process.getuid() || !(name instanceof RegExp ? name.test(comm) : comm === name)) return '';
     const value = readFileSync(join(root, 'stat'), 'utf8');
     return value.slice(value.lastIndexOf(')') + 2).split(' ')[19] || '';
   } catch { return ''; }
@@ -96,7 +101,7 @@ export function writeClaudeMessage(path, token, content, id) {
 }
 
 // With bytes set, a successful response resolves to its raw body instead of parsed JSON.
-export function sessionRequest(socketPath, path, body, relayKey, { bytes = false } = {}) {
+export function sessionRequest(socketPath, path, body, relayKey, { bytes = false, timeout = 3800 } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? undefined : JSON.stringify(body);
     const req = request({
@@ -108,7 +113,7 @@ export function sessionRequest(socketPath, path, body, relayKey, { bytes = false
         'Content-Length': Buffer.byteLength(data),
         ...(relayKey ? { 'X-Inbox-Relay-Key': relayKey } : {}),
       },
-      signal: AbortSignal.timeout(3800),
+      signal: AbortSignal.timeout(timeout),
     }, async res => {
       try {
         const chunks = [];

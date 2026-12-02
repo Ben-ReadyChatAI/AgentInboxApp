@@ -619,6 +619,9 @@ form.compose:focus-within { inset-block-end: var(--space-2); }
   transform-origin: top right;
 }
 .session-rename button { inline-size: 100%; margin-block-start: var(--space-3); }
+/* Ending a session is the destructive choice in the options popover. */
+.session-rename .end-session { color: var(--red); }
+.session-rename .end-session + .meta { margin-block: var(--space-2) 0; text-align: center; }
 
 /* Errors from polling float under the bars, where they are seen. */
 .toast {
@@ -1010,6 +1013,11 @@ input[type="radio"]:checked { border-color: var(--tint); }
 input[type="radio"]:focus-visible { outline: none; }
 .choice:has(> input[type="radio"]:focus-visible) { outline: var(--focus-ring) solid var(--tint); outline-offset: calc(-1 * var(--focus-ring)); border-radius: var(--r-field); }
 .choice:has(> [switch]) label { order: -1; }
+/* New session: each folder row shows where it is and when a session last started there. */
+.choice label .meta { display: block; font-size: var(--t-footnote); line-height: var(--lh-footnote); }
+.new-session > .meta, .new-session > h2 { margin-block: var(--space-3); padding-inline: var(--space-4); }
+.new-session > .meta + label { display: block; margin-block-start: var(--space-5); }
+.choice label:has(> .session-icon) { display: flex; align-items: center; gap: var(--space-3); }
 input[type="checkbox"]:not([switch]) {
   flex: none;
   inline-size: calc(var(--icon) * 0.9);
