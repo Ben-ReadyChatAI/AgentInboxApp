@@ -168,9 +168,9 @@ export function inbox(view, content, revision, showSessions = false) {
       </div>
     </header>
     <nav aria-label="Inbox" class="tabs glass">
+      ${showSessions ? tab('/sessions', 'sessions') : ''}
       ${tab('/', 'pending')}
       ${tab('/?view=answered', 'answered')}
-      ${showSessions ? tab('/sessions', 'sessions') : ''}
     </nav>
     <section data-queue data-revision="${escape(revision)}" aria-label="${view === 'sessions' ? 'Session list' : view === 'channels' ? 'Channel list' : 'Question list'}">
       ${content}
