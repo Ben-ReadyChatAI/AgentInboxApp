@@ -26,6 +26,7 @@ const publicFiles = new Map(Object.entries({
   '/icons/session-codex.png': 'image/png',
   '/icons/session-opencode.png': 'image/png',
   '/icons/session-agy.png': 'image/png',
+  '/icons/session-kimi.png': 'image/png',
 }).map(([path, type]) => [path, { type, content: readFileSync(new URL('./public' + path, import.meta.url)) }]));
 
 export function createApp(env) {

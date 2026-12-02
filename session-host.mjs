@@ -11,7 +11,7 @@ import { localSessions } from './session-providers.mjs';
 import { localSummaryModel, sessionSummaries } from './session-summaries.mjs';
 import { claudeSuggester, readSuggestionRequest, replySuggestions } from './session-suggestions.mjs';
 
-const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', agy: 'Antigravity' };
+const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', agy: 'Antigravity', kimi: 'Kimi' };
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 
 function sessionView({ id, title, project, repo, state, startedAt, reply, replyAt, finishedAt, deliver, end, method }) {
@@ -35,7 +35,7 @@ async function readStartRequest(req) {
   if (!text || text.length > 4000 || text.includes('\0')) fail(400, 'Enter a first message between 1 and 4000 characters.');
   if (typeof data.folder !== 'string' || !data.folder || data.folder.length > 4096 || data.folder.includes('\0')) fail(400, 'Choose a folder.');
   const agent = data.agent ?? 'claude';
-  if (!['claude', 'codex'].includes(agent)) fail(400, 'Choose Claude Code or Codex.');
+  if (!['claude', 'codex', 'kimi'].includes(agent)) fail(400, 'Choose Claude Code, Codex or Kimi.');
   return { folder: data.folder, text, agent };
 }
 

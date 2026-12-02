@@ -1,7 +1,7 @@
-import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -64,7 +64,7 @@ function rememberReply(replies, value, timestamp) {
   if (replies.length >= replyHistoryLimit) return;
   const reply = text(value, 6000);
   if (reply && !replies.some(entry => entry.reply === reply)) {
-    replies.push({ reply, replyAt: typeof timestamp === 'string' ? Date.parse(timestamp) : undefined });
+    replies.push({ reply, replyAt: typeof timestamp === 'string' ? Date.parse(timestamp) : Number.isFinite(timestamp) ? timestamp : undefined });
   }
 }
 
@@ -552,6 +552,146 @@ async function loadAgy(home) {
   finally { db?.close(); }
 }
 
+// Kimi: an open Kimi window takes no outside input, so the inbox runs one `kimi --prompt` turn at a
+// time on sessions it started itself. Other recent Kimi sessions are listed read only, since the inbox
+// cannot tell whether a Kimi window on the computer has them open.
+const kimiMark = 'agent-inbox-kimi-';
+const kimiLaunched = new Set();
+const kimiKey = id => id.replace(/^session_/, '');
+
+// Sessions the inbox started, and those the operator ended, beside the bridge's other state.
+function kimiRegistry(root) {
+  const file = join(root, 'kimi-sessions.json');
+  const read = () => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; } };
+  return {
+    read,
+    update(key, change) {
+      const value = read();
+      value[key] = { ...value[key], ...change };
+      writeFileSync(file + '.tmp', JSON.stringify(value), { mode: 0o600 });
+      renameSync(file + '.tmp', file);
+    },
+  };
+}
+
+function kimiIndex(home) {
+  const found = new Map();
+  let lines = [];
+  try { lines = readFileSync(join(home, 'session_index.jsonl'), 'utf8').split('\n'); } catch { /* Kimi is not installed. */ }
+  for (const line of lines) {
+    try {
+      const { sessionId, sessionDir, workDir } = JSON.parse(line);
+      if (uuid.test(kimiKey(sessionId || '')) && typeof sessionDir === 'string') found.set(sessionId, { sessionDir, workDir });
+    } catch { /* A line can be partly written. */ }
+  }
+  return found;
+}
+
+// '' when nothing works on the session, 'inbox' for a turn the inbox started, 'other' for anything else.
+function kimiRunner(home, id) {
+  try {
+    const { pid } = JSON.parse(readFileSync(join(home, 'locks', 'sessions', id + '.lock'), 'utf8'));
+    if (!Number.isInteger(pid) || !processStart(pid, 'kimi-code')) return ''; // Kimi leaves locks behind when it exits.
+    return kimiLaunched.has(pid) || readFileSync(`/proc/${pid}/cgroup`, 'utf8').includes('/' + kimiMark) ? 'inbox' : 'other';
+  } catch { return ''; }
+}
+
+// Each turn runs as a transient service of its own: it survives a bridge restart, and its cgroup name
+// marks it as the inbox's. Kimi's prompt mode approves every action itself and never asks questions.
+async function launchKimi(kimiBin, cwd, args) {
+  if (existsSync('/usr/bin/systemd-run') && process.env.XDG_RUNTIME_DIR) {
+    await run('/usr/bin/systemd-run', ['--user', '--collect', '--quiet', '--unit=' + kimiMark + randomUUID(),
+      '--working-directory=' + cwd, '--property=StandardOutput=null', '--', kimiBin, ...args], { timeout: 15_000 });
+    return;
+  }
+  const child = spawn(kimiBin, args, { cwd, detached: true, stdio: 'ignore' });
+  await once(child, 'spawn');
+  kimiLaunched.add(child.pid);
+  child.unref();
+}
+
+const kimiRequest = entry => entry.type === 'turn.prompt' && entry.origin?.kind === 'user' ? requestText(messageText(entry.input)) : '';
+
+function kimiContext(root, file) {
+  const replies = [];
+  let request = '';
+  let finishedAt;
+  for (const entry of transcriptEntries(root, file)) {
+    if (entry.type === 'turn.ended') finishedAt ??= entry.time;
+    const part = entry.type === 'context.append_loop_event' && entry.event?.type === 'content.part' && entry.event.part;
+    if (part?.type === 'text') rememberReply(replies, part.text, entry.time);
+    request ||= kimiRequest(entry);
+    if (replies.length === replyHistoryLimit && request && finishedAt) break;
+  }
+  return { ...recentReplies(replies), request, finishedAt: finishedAt || null };
+}
+
+function loadKimi(home, root, kimiBin) {
+  const registry = kimiRegistry(root);
+  const owned = registry.read();
+  const recent = Date.now() - 86_400_000;
+  let sessions;
+  try { sessions = realpathSync(join(home, 'sessions')); } catch { return []; }
+  return [...kimiIndex(home)].flatMap(([id, { sessionDir }]) => {
+    const key = kimiKey(id);
+    const mine = !!owned[key]?.started;
+    if (owned[key]?.ended) return [];
+    try {
+      const statePath = realpathSync(join(sessionDir, 'state.json'));
+      if (!statePath.startsWith(sessions + sep) || (!mine && statSync(statePath).mtimeMs < recent)) return [];
+      const state = JSON.parse(readFileSync(statePath, 'utf8'));
+      if (state.archived || !(mine || state.updatedAt > recent) || typeof state.cwd !== 'string') return [];
+      const wire = join(sessionDir, 'agents', 'main', 'wire.jsonl');
+      let topic = '';
+      let firstLine = '';
+      if (!state.title) {
+        for (const entry of transcriptEntries(sessions, wire, true)) {
+          topic = kimiRequest(entry);
+          if (topic) {
+            firstLine = String(messageText(entry.input) || '').trim().split('\n')[0].slice(0, 80);
+            break;
+          }
+        }
+      }
+      const turn = async message => {
+        if (kimiRunner(home, id)) throw rejected('Kimi is still working on the last message. Send this when it finishes.');
+        return launchKimi(kimiBin, state.cwd, ['-r', id, '--prompt=' + message, '--output-format', 'stream-json']);
+      };
+      return [{
+        id: 'kimi:' + key, title: titleOf(text(state.title, 200) || firstLine, state.cwd),
+        project: basename(state.cwd), repo: repoOf(state.cwd), startedAt: state.createdAt,
+        state: kimiRunner(home, id) ? 'Busy' : 'Idle', ...kimiContext(sessions, wire), topic, method: 'queue',
+        deliver: mine ? (content, messageKey, images) => turn(withImagePaths(content, images)) : null,
+        end: mine ? async () => {
+          // Ending stops a turn the inbox is running and hides the session; it stays in Kimi for `kimi -r`.
+          if (kimiRunner(home, id) === 'inbox') {
+            try { process.kill(JSON.parse(readFileSync(join(home, 'locks', 'sessions', id + '.lock'), 'utf8')).pid, 'SIGTERM'); }
+            catch { /* The turn finished meanwhile. */ }
+          }
+          registry.update(key, { ended: Date.now() });
+        } : null,
+      }];
+    } catch { return []; }
+  });
+}
+
+async function startKimi(kimiBin, kimiHome, home, root, folder, prompt) {
+  const cwd = workFolder(home, folder);
+  if (!cwd) throw rejected('Choose a folder inside your home folder.');
+  const before = new Set(kimiIndex(kimiHome).keys());
+  await launchKimi(kimiBin, cwd, ['--prompt=' + prompt, '--output-format', 'stream-json']);
+  // Kimi records a new session in its index within about a second of starting.
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const id = [...kimiIndex(kimiHome)].find(([sessionId, row]) => !before.has(sessionId) && row.workDir === cwd)?.[0];
+    if (id) {
+      kimiRegistry(root).update(kimiKey(id), { started: Date.now() });
+      return 'kimi:' + kimiKey(id);
+    }
+    await sleep(500);
+  }
+  throw new Error('Kimi did not report the new session.');
+}
+
 function sessionSource(load) {
   let snapshot;
   let refreshedAt = 0;
@@ -594,12 +734,15 @@ export function localSessions({
   home = homedir(),
   claudeConfig = process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json'),
   claudeBin = process.env.AGENT_SESSIONS_CLAUDE || join(homedir(), '.local/bin/claude'),
+  kimiHome = join(homedir(), '.kimi-code'),
+  kimiBin = process.env.AGENT_SESSIONS_KIMI || join(homedir(), '.kimi-code/bin/kimi'),
 } = {}) {
   const sources = new Map([
     ['codex', sessionSource(() => loadCodex(codexHome, discovery, codexSocketDir))],
     ['claude', sessionSource(() => loadClaude(claudeHome, root, claudeBin))],
     ['opencode', sessionSource(() => loadOpenCode(root))],
     ['agy', sessionSource(() => loadAgy(agyHome))],
+    ['kimi', sessionSource(() => loadKimi(kimiHome, root, kimiBin))],
   ]);
   return {
     list: async () => {
@@ -615,6 +758,7 @@ export function localSessions({
     // Returns the new session's ID, or null when Claude Code started it but the list does not show it yet.
     async start({ folder, text: prompt, agent = 'claude' }) {
       if (agent === 'codex') return startCodex(codexHome, codexSocketDir, home, folder, prompt);
+      if (agent === 'kimi') return startKimi(kimiBin, kimiHome, home, root, folder, prompt);
       const short = await startClaude(claudeBin, home, folder, prompt);
       for (let attempt = 0; attempt < 20; attempt++) {
         const found = [...(await sources.get('claude').read()).keys()].find(id => id.startsWith('claude:' + short));

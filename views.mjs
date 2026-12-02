@@ -340,7 +340,9 @@ export function sessionDetail(item, content, revision, csrf, id, { receipt, erro
       <textarea id="session-message" name="text" rows="1" required maxlength="4000" placeholder="Message"
         ${error ? 'aria-describedby="session-error"' : ''}>${escape(draft || '')}</textarea>
       <button type="submit" class="primary send">${icon('send')}<span class="visually-hidden">Send</span></button>
-    </form>` : item.provider === 'Antigravity' ?
+    </form>` : item.provider === 'Kimi' ?
+      '<p class="meta compose">Only Kimi sessions started from the inbox take messages here. Continue this one in Kimi on the computer.</p>' :
+      item.provider === 'Antigravity' ?
       '<p class="meta compose">Reply through <a href="https://antigravity.google.com/">Antigravity Remote Control</a>.</p>' :
       '<p class="meta compose">This session is read only until its connection supports replies.</p>'}
   </main>`);
@@ -351,7 +353,8 @@ const homePath = (path, home) => home && (path === home || path.startsWith(home 
 const browseHref = path => '/sessions/new?path=' + encodeURIComponent(path);
 
 // Starting a session: pick a folder (recent ones first, or browse), then write the first message.
-const agents = { claude: 'Claude Code', codex: 'Codex' };
+// Kimi's prompt mode approves every action itself, so the choice says so.
+const agents = { claude: ['Claude Code'], codex: ['Codex'], kimi: ['Kimi', 'Runs every step without asking first'] };
 
 export function newSession(csrf, { recent = [], home = '', browse, selected, draft = '', error = '', agent = 'claude' } = {}) {
   const chosen = selected || browse?.path || recent[0]?.path;
@@ -380,9 +383,9 @@ export function newSession(csrf, { recent = [], home = '', browse, selected, dra
       ${error ? `<p class="error" id="start-error" role="alert">${escape(error)}</p>` : ''}
       ${folders}
       <fieldset><legend>Agent</legend>
-        <div class="group">${Object.entries(agents).map(([value, label]) => `<div class="choice">
+        <div class="group">${Object.entries(agents).map(([value, [label, note]]) => `<div class="choice">
           <input id="agent-${value}" type="radio" name="agent" value="${value}" required${value === agent ? ' checked' : ''}>
-          <label for="agent-${value}"><img class="session-icon" src="/icons/session-${value}.png" alt="" width="24" height="24">${label}</label>
+          <label for="agent-${value}"><img class="session-icon" src="/icons/session-${value}.png" alt="" width="24" height="24"><span>${label}${note ? `<span class="meta">${note}</span>` : ''}</span></label>
         </div>`).join('')}</div>
       </fieldset>
       <label for="first-message">First message</label>

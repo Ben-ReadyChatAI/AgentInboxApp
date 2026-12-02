@@ -4,11 +4,11 @@ import { request } from 'node:http';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 
-export const sessionIdPattern = /^(codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120}$/;
-export const sessionPath = /^\/sessions\/((?:codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120})$/;
+export const sessionIdPattern = /^(codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120}$/;
+export const sessionPath = /^\/sessions\/((?:codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120})$/;
 // Images are addressed by an opaque reference the bridge computes, never by their file path.
-export const sessionImagePath = /^\/sessions\/((?:codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120})\/images\/([A-Za-z0-9_-]{43})$/;
-export const sessionEndPath = /^\/sessions\/((?:codex|claude|opencode|agy):[a-zA-Z0-9_-]{1,120})\/end$/;
+export const sessionImagePath = /^\/sessions\/((?:codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120})\/images\/([A-Za-z0-9_-]{43})$/;
+export const sessionEndPath = /^\/sessions\/((?:codex|claude|opencode|agy|kimi):[a-zA-Z0-9_-]{1,120})\/end$/;
 export const sessionImageLimit = 4;
 export const sessionUploadLimit = 12 * 1024 * 1024;
 export const imageTypes = { jpg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };

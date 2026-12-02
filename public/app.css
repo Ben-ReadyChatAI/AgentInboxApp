@@ -1014,7 +1014,7 @@ input[type="radio"]:focus-visible { outline: none; }
 .choice:has(> input[type="radio"]:focus-visible) { outline: var(--focus-ring) solid var(--tint); outline-offset: calc(-1 * var(--focus-ring)); border-radius: var(--r-field); }
 .choice:has(> [switch]) label { order: -1; }
 /* New session: each folder row shows where it is and when a session last started there. */
-.choice label > .meta { display: block; font-size: var(--t-footnote); line-height: var(--lh-footnote); }
+.choice label .meta { display: block; font-size: var(--t-footnote); line-height: var(--lh-footnote); }
 .new-session > .meta, .new-session > h2 { margin-block: var(--space-3); padding-inline: var(--space-4); }
 .new-session > .meta + label { display: block; margin-block-start: var(--space-5); }
 .choice label:has(> .session-icon) { display: flex; align-items: center; gap: var(--space-3); }

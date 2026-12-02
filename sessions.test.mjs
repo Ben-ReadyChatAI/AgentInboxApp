@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createApp } from './server.mjs';
@@ -262,7 +263,7 @@ with open(sys.argv[1], 'a') as locked, open(sys.argv[2]) as unlocked:
 `, lock, join(presence, stale + '.lock')], { stdio: ['ignore', 'pipe', 'inherit'] });
   const lines = createInterface({ input: child.stdout });
   const socket = join(root, 'bridge.sock');
-  const providers = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root });
+  const providers = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root, kimiHome: root });
   const host = createSessionHost({ providers });
   try {
     assert.equal((await once(lines, 'line'))[0], 'ready');
@@ -592,7 +593,7 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
   try {
     server.listen(join(root, 'a'.repeat(64)));
     await once(server, 'listening');
-    const adapter = localSessions({ root, agyHome: root, codexHome: root, claudeHome: root, codexSocketDir: root });
+    const adapter = localSessions({ root, agyHome: root, codexHome: root, claudeHome: root, codexSocketDir: root, kimiHome: root });
     const session = await adapter.get('codex:' + id);
     assert.equal(session.request, 'Review test failures.');
     assert.equal(session.topic, 'Review test failures.');
@@ -690,7 +691,7 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
   const lines = createInterface({ input: child.stdout });
   try {
     assert.equal((await once(lines, 'line'))[0], 'ready');
-    const adapter = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root });
+    const adapter = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root, kimiHome: root });
     const item = await adapter.get('claude:' + id);
     assert.ok(item?.deliver);
     assert.equal(item.end, null, 'A terminal session is ended in its terminal');
@@ -773,8 +774,7 @@ esac
   try {
     assert.equal((await once(lines, 'line'))[0], 'ready');
     const adapter = localSessions({
-      root: home, home, claudeHome, claudeConfig, claudeBin, agyHome: home, codexHome: home, codexSocketDir: home,
-    });
+      root: home, home, claudeHome, claudeConfig, claudeBin, agyHome: home, codexHome: home, codexSocketDir: home, kimiHome: home });
     const { recent, home: shownHome } = adapter.folders();
     assert.equal(shownHome, home);
     assert.deepEqual(recent.map(folder => folder.path), [at('fresh'), at('work'), at('old')],
@@ -884,7 +884,7 @@ test('The inbox starts a session in a chosen folder and ends a background sessio
     assert.equal((await post('/sessions/new', { csrf, folder: '/home/op/work', text: 'Go', agent: 'codex' })).status, 303);
     const unknown = await post('/sessions/new', { csrf, folder: '/home/op/work', text: 'Go', agent: 'agy' });
     assert.equal(unknown.status, 400);
-    assert.match(await unknown.text(), /Choose Claude Code or Codex\./);
+    assert.match(await unknown.text(), /Choose Claude Code, Codex or Kimi\./);
     assert.deepEqual(started, [
       { folder: '/home/op/work', text: 'Fix the build', agent: 'claude' }, { folder: '/home/op/site', text: 'Keep <this> draft', agent: 'claude' },
       { folder: '/home/op/work', text: 'Go', agent: 'codex' },
@@ -943,7 +943,7 @@ test('Codex starts a named conversation in the daemon with its defaults and ends
   const other = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-codex-other-')));
   const closers = [await serve('a', other), await serve('b', codexHome)];
   try {
-    const adapter = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home });
+    const adapter = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home, kimiHome: home });
     const id = await adapter.start({ agent: 'codex', folder: join(home, 'alias'), text: 'Fix the flaky test\nThen report back.' });
     assert.equal(id, 'codex:' + started);
     assert.deepEqual(calls.map(([name, method]) => name + ' ' + method), ['b thread/start', 'b thread/name/set', 'b turn/start'],
@@ -966,8 +966,102 @@ test('Codex starts a named conversation in the daemon with its defaults and ends
   } finally {
     await Promise.all(closers.map(close => close()));
   }
-  const empty = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home });
+  const empty = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home, kimiHome: home });
   await assert.rejects(empty.start({ agent: 'codex', folder: join(home, 'work'), text: 'Hi' }), { rejected: true, message: /Codex is not running/ });
   rmSync(home, { recursive: true, force: true });
   rmSync(other, { recursive: true, force: true });
+});
+
+test('Kimi runs one turn at a time on sessions the inbox started and lists other recent sessions read only', { timeout: 20000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-kimi-')));
+  const kimiHome = join(home, '.kimi-code');
+  const work = join(home, 'work');
+  const log = join(home, 'kimi-calls.log');
+  for (const dir of [work, join(kimiHome, 'locks', 'sessions')]) mkdirSync(dir, { recursive: true });
+  const index = join(kimiHome, 'session_index.jsonl');
+  // Sessions made on the computer: one recent, one two days old, one archived.
+  const computer = (name, updatedAt, archived = false) => {
+    const sessionId = 'session_' + randomUUID();
+    const sessionDir = join(kimiHome, 'sessions', 'wd_work', sessionId);
+    mkdirSync(join(sessionDir, 'agents', 'main'), { recursive: true });
+    writeFileSync(join(sessionDir, 'state.json'), JSON.stringify({ id: sessionId, cwd: work, archived, title: name, createdAt: updatedAt, updatedAt }));
+    writeFileSync(join(sessionDir, 'agents', 'main', 'wire.jsonl'), '');
+    utimesSync(join(sessionDir, 'state.json'), updatedAt / 1000, updatedAt / 1000);
+    appendFileSync(index, JSON.stringify({ sessionId, sessionDir, workDir: work }) + '\n');
+    return 'kimi:' + sessionId.slice(8);
+  };
+  const recent = computer('Recent computer work', Date.now() - 3_600_000);
+  const old = computer('Old computer work', Date.now() - 2 * 86_400_000);
+  const archived = computer('Archived work', Date.now() - 60_000, true);
+  // Stands in for the Kimi CLI: writes what Kimi writes and holds the session lock while it works.
+  const kimiBin = join(home, 'kimi');
+  writeFileSync(kimiBin, `#!${process.execPath}
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+process.title = 'kimi-code';
+const home = ${JSON.stringify(kimiHome)}, args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
+const prompt = args.find(arg => arg.startsWith('--prompt=')).slice(9);
+const id = args.includes('-r') ? args[args.indexOf('-r') + 1] : 'session_' + crypto.randomUUID();
+const dir = path.join(home, 'sessions', 'wd_work', id), wire = path.join(dir, 'agents', 'main', 'wire.jsonl');
+const lock = path.join(home, 'locks', 'sessions', id + '.lock');
+const add = entry => fs.appendFileSync(wire, JSON.stringify({ ...entry, time: Date.now() }) + '\\n');
+fs.writeFileSync(lock, JSON.stringify({ pid: process.pid }));
+if (!args.includes('-r')) {
+  fs.mkdirSync(path.dirname(wire), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ id, cwd: process.cwd(), archived: false, createdAt: Date.now(), updatedAt: Date.now() }));
+  fs.appendFileSync(path.join(home, 'session_index.jsonl'), JSON.stringify({ sessionId: id, sessionDir: dir, workDir: process.cwd() }) + '\\n');
+}
+add({ type: 'turn.prompt', input: [{ type: 'text', text: prompt }], origin: { kind: 'user' } });
+setTimeout(() => {
+  add({ type: 'context.append_loop_event', event: { type: 'content.part', part: { type: 'think', think: 'private' } } });
+  add({ type: 'context.append_loop_event', event: { type: 'content.part', part: { type: 'text', text: 'Done: ' + prompt.split('\\n')[0] } } });
+  add({ type: 'turn.ended', reason: 'completed' });
+  fs.rmSync(lock);
+}, prompt.startsWith('slow') ? 3000 : 100);
+`, { mode: 0o755 });
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  delete process.env.XDG_RUNTIME_DIR; // Run turns as plain child processes instead of systemd services.
+  const adapter = localSessions({ root: home, home, kimiHome, kimiBin, claudeHome: home, codexHome: home, codexSocketDir: home, agyHome: home });
+  const settled = async (id, check) => {
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const row = await adapter.get(id, { fresh: true });
+      if (check(row)) return row;
+      await sleep(100);
+    }
+    assert.fail('Kimi did not settle for ' + id);
+  };
+  const calls = () => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  try {
+    const id = await adapter.start({ agent: 'kimi', folder: work, text: '--fix the build\nthen report' });
+    assert.match(id, /^kimi:[0-9a-f-]{36}$/);
+    assert.deepEqual(calls()[0], { cwd: work, args: ['--prompt=--fix the build\nthen report', '--output-format', 'stream-json'] },
+      'The prompt is one --prompt= argument, so text that looks like an option stays the prompt');
+    const done = await settled(id, row => row?.reply);
+    assert.equal(done.title, '--fix the build');
+    assert.equal(done.reply, 'Done: --fix the build', 'Thinking is not shown as a reply');
+    assert.equal(done.state, 'Idle');
+    assert.ok(done.deliver && done.end, 'A session the inbox started takes messages and can be ended');
+
+    const listed = await adapter.list();
+    const computerRow = listed.find(row => row.id === recent);
+    assert.equal(computerRow?.title, 'Recent computer work');
+    assert.equal(computerRow.deliver, null, 'A session from the computer is read only');
+    assert.equal(computerRow.end, null);
+    assert.ok(!listed.some(row => [old, archived].includes(row.id)), 'Old and archived sessions are left out');
+
+    await done.deliver('slow down', randomUUID(), ['/state/uploads/k-1.png']);
+    const busy = await settled(id, row => row?.state === 'Busy');
+    assert.deepEqual(calls()[1].args, ['-r', 'session_' + id.slice(5),
+      '--prompt=slow down\n[Image attached by the operator: /state/uploads/k-1.png — open it to view it]', '--output-format', 'stream-json']);
+    await assert.rejects(busy.deliver('Another', randomUUID()), { rejected: true, message: /still working on the last message/ });
+    const pid = JSON.parse(readFileSync(join(kimiHome, 'locks', 'sessions', 'session_' + id.slice(5) + '.lock'), 'utf8')).pid;
+    await busy.end();
+    await settled(id, row => row === undefined);
+    for (let attempt = 0; attempt < 50 && existsSync('/proc/' + pid); attempt++) await sleep(100);
+    assert.ok(!existsSync('/proc/' + pid), 'Ending stops the turn the inbox was running');
+    assert.equal(calls().length, 2, 'The refused message never reached Kimi');
+  } finally {
+    if (runtime !== undefined) process.env.XDG_RUNTIME_DIR = runtime;
+    rmSync(home, { recursive: true, force: true });
+  }
 });
