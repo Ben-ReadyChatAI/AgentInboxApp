@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -693,6 +693,7 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
     const adapter = localSessions({ root, agyHome: root, claudeHome: root, codexHome: root, codexSocketDir: root });
     const item = await adapter.get('claude:' + id);
     assert.ok(item?.deliver);
+    assert.equal(item.end, null, 'A terminal session is ended in its terminal');
     assert.equal(item.title, 'Review fixture build');
     assert.equal(item.request, 'Review the fixture build output.');
     assert.equal(item.summary, 'Reviewed the first build.');
@@ -720,6 +721,180 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
       child.kill();
       await exit;
     }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Starting a session uses a folder inside home, lists the background session, and stops it by its short ID', { timeout: 20000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-start-')));
+  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-outside-')));
+  const claudeHome = join(home, '.claude');
+  const at = name => join(home, name);
+  for (const dir of ['work/api', 'work/.cache', 'old', 'fresh', 'untrusted', '.claude/sessions']) mkdirSync(at(dir), { recursive: true });
+  writeFileSync(at('work/notes.txt'), '');
+  symlinkSync(at('work'), at('alias'));
+  symlinkSync(outside, at('escape'));
+  const transcripts = path => join(claudeHome, 'projects', path.replace(/[^a-zA-Z0-9]/g, '-'));
+  const used = [[at('old'), 1000], [at('alias'), 2000], [at('work'), 3000], [at('fresh'), 4000], [outside, 5000], [at('gone'), 6000]];
+  for (const [path, seconds] of used) {
+    mkdirSync(transcripts(path), { recursive: true });
+    utimesSync(transcripts(path), seconds, seconds);
+  }
+  const claudeConfig = at('claude.json');
+  writeFileSync(claudeConfig, JSON.stringify({
+    projects: Object.fromEntries([...used.map(([path]) => path), at('untrusted')].map(path => [path, {}])),
+  }));
+  const log = join(outside, 'calls.log');
+  const sessionId = randomUUID();
+  const short = sessionId.slice(0, 8);
+  const claudeBin = join(outside, 'claude');
+  writeFileSync(claudeBin, `#!/bin/sh
+printf '%s|' "$(pwd -P)" "$@" >> '${log}'; echo >> '${log}'
+case "$1" in
+  --bg) if [ "$(pwd -P)" = '${at('untrusted')}' ]; then echo 'Workspace not trusted. Run claude there once.' >&2; exit 1; fi
+        echo 'Starting background service…'; echo 'backgrounded · ${short} · demo' ;;
+  stop) echo "stopped $2" ;;
+esac
+`, { mode: 0o755 });
+  // A background session runs the versioned binary, so its process name is a version number.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    process.title = '2.1.334';
+    const [file, sessionId, cwd] = process.argv.slice(1);
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    writeFileSync(file.replace('PID', process.pid), JSON.stringify({
+      pid: process.pid, procStart, sessionId, cwd, entrypoint: 'cli', kind: 'bg', status: 'busy', startedAt: Date.now(),
+    }));
+    console.log('ready');
+    setInterval(() => {}, 1000);
+  `, join(claudeHome, 'sessions', 'PID.json'), sessionId, at('work')], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout });
+  try {
+    assert.equal((await once(lines, 'line'))[0], 'ready');
+    const adapter = localSessions({
+      root: home, home, claudeHome, claudeConfig, claudeBin, agyHome: home, codexHome: home, codexSocketDir: home,
+    });
+    const { recent, home: shownHome } = adapter.folders();
+    assert.equal(shownHome, home);
+    assert.deepEqual(recent.map(folder => folder.path), [at('fresh'), at('work'), at('old')],
+      'Newest first; an alias counts once; folders outside home, missing or never used are left out');
+    assert.equal(recent[1].usedAt, 3_000_000);
+    assert.deepEqual(adapter.folders(home), { path: home, parent: null, folders: ['alias', 'fresh', 'old', 'untrusted', 'work'] },
+      'Browsing hides files, hidden folders and links that lead outside home');
+    assert.deepEqual(adapter.folders(at('alias')), { path: at('work'), parent: home, folders: ['api'] });
+    for (const path of [outside, at('escape'), at('gone'), 'work', at('work/notes.txt')]) {
+      assert.throws(() => adapter.folders(path), { rejected: true, message: /inside your home folder/ }, path);
+    }
+
+    assert.equal(await adapter.start({ folder: at('alias'), text: '--help me fix the build' }), 'claude:' + sessionId);
+    await assert.rejects(adapter.start({ folder: at('untrusted'), text: 'Hi' }), { rejected: true, message: /not been trusted/ });
+    await assert.rejects(adapter.start({ folder: outside, text: 'Hi' }), { rejected: true, message: /inside your home folder/ });
+    const item = await adapter.get('claude:' + sessionId, { fresh: true });
+    assert.equal(item.state, 'Busy');
+    assert.ok(item.end, 'A background session can be ended');
+    await item.end();
+    const calls = readFileSync(log, 'utf8').trim().split('\n');
+    assert.deepEqual(calls.slice(0, 2), [`${at('work')}|--bg|--|--help me fix the build|`, `${at('untrusted')}|--bg|--|Hi|`],
+      'The message follows --, so text that looks like an option stays the prompt');
+    assert.match(calls[2], new RegExp(`\\|stop\\|${short}\\|$`));
+    assert.equal(calls.length, 3, 'A folder outside home never reaches Claude Code');
+  } finally {
+    lines.close();
+    if (child.exitCode === null) {
+      const exit = once(child, 'exit');
+      child.kill();
+      await exit;
+    }
+    rmSync(home, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('The inbox starts a session in a chosen folder and ends a background session', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'inbox-new-session-'));
+  const socket = join(root, 'bridge.sock');
+  const started = [];
+  const ended = [];
+  const session = id => ({ id, title: id, project: 'work', state: 'Idle', method: 'queue', reply: 'Ready.', replyAt: Date.now(), async deliver() {} });
+  const sessions = [{ ...session('claude:bg'), async end() { ended.push('claude:bg'); } }, session('claude:terminal')];
+  const refuse = message => Object.assign(new Error(message), { rejected: true });
+  const host = createSessionHost({
+    providers: {
+      list: async () => sessions,
+      get: async id => sessions.find(entry => entry.id === id),
+      folders: path => {
+        if (!path) {
+          return { home: '/home/op', recent: [
+            { path: '/home/op/work', usedAt: Date.now() - 3_600_000 }, { path: '/home/op/site', usedAt: Date.now() - 172_800_000 },
+          ] };
+        }
+        if (path === '/home/op/work') return { path, parent: '/home/op', folders: ['api', 'web <b>'] };
+        throw refuse('Choose a folder inside your home folder.');
+      },
+      async start(request) {
+        started.push(request);
+        if (request.folder === '/home/op/site') throw refuse('Claude Code has not been trusted in this folder yet.');
+        return 'claude:bg';
+      },
+    },
+  });
+  const app = createApp({ OPERATOR_KEY: operator, DATABASE_PATH: join(root, 'inbox.sqlite'), INBOX_ORIGIN: origin, AGENT_SESSIONS_SOCKET: socket });
+  try {
+    host.listen(socket);
+    await once(host, 'listening');
+    app.server.listen(0, '127.0.0.1');
+    await once(app.server, 'listening');
+    const base = 'http://127.0.0.1:' + app.server.address().port;
+    const login = await fetch(base + '/login', {
+      method: 'POST', redirect: 'manual', headers: { Origin: origin }, body: new URLSearchParams({ key: operator, next: '/sessions/new' }),
+    });
+    assert.equal(login.headers.get('location'), '/sessions/new');
+    const Cookie = login.headers.get('set-cookie').split(';')[0];
+    const get = async path => (await fetch(base + path, { headers: { Cookie } })).text();
+
+    assert.match(await get('/sessions'), /href="\/sessions\/new"/);
+    const form = await get('/sessions/new');
+    assert.match(form, /value="\/home\/op\/work" required checked/, 'The most recent folder is chosen by default');
+    assert.match(form, /~\/work · <time/);
+    assert.match(form, /href="\/sessions\/new\?path=%2Fhome%2Fop"/);
+    const browse = await get('/sessions/new?path=%2Fhome%2Fop%2Fwork');
+    assert.match(browse, /value="\/home\/op\/work" required checked/);
+    assert.match(browse, /href="\/sessions\/new\?path=%2Fhome%2Fop%2Fwork%2Fapi"/);
+    assert.match(browse, /web &lt;b&gt;/);
+    assert.match(browse, /Up to op/);
+    assert.match(await get('/sessions/new?path=%2Fetc'), /Choose a folder inside your home folder\./);
+
+    const csrf = /name="csrf" value="([^"]+)"/.exec(form)[1];
+    const post = (path, body) => fetch(base + path, {
+      method: 'POST', redirect: 'manual', headers: { Cookie, Origin: origin }, body: new URLSearchParams(body),
+    });
+    assert.equal((await post('/sessions/new', { csrf: 'bad', folder: '/home/op/work', text: 'Go' })).status, 403);
+    const ok = await post('/sessions/new', { csrf, folder: '/home/op/work', text: '  Fix the build  ' });
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.get('location'), '/sessions/claude:bg');
+    const untrusted = await post('/sessions/new', { csrf, folder: '/home/op/site', text: 'Keep <this> draft' });
+    assert.equal(untrusted.status, 409);
+    const retry = await untrusted.text();
+    assert.match(retry, /has not been trusted in this folder yet/);
+    assert.match(retry, /Keep &lt;this&gt; draft<\/textarea>/, 'The draft survives an error');
+    assert.match(retry, /value="\/home\/op\/site" required checked/);
+    assert.equal((await post('/sessions/new', { csrf, folder: '/home/op/work', text: '   ' })).status, 400);
+    assert.deepEqual(started, [{ folder: '/home/op/work', text: 'Fix the build' }, { folder: '/home/op/site', text: 'Keep <this> draft' }]);
+
+    assert.match(await get('/sessions/claude:bg'), /name="end" value="1"/);
+    assert.doesNotMatch(await get('/sessions/claude:terminal'), /name="end"/);
+    // The End button shares the options form with the nickname field, so ending must win over renaming.
+    const stopped = await post('/sessions/claude:bg', { csrf, nickname: '', end: '1' });
+    assert.equal(stopped.status, 303);
+    assert.equal(stopped.headers.get('location'), '/sessions');
+    assert.deepEqual(ended, ['claude:bg']);
+    const refused = await post('/sessions/claude:terminal', { csrf, nickname: '', end: '1' });
+    assert.equal(refused.status, 409);
+    assert.match(await refused.text(), /cannot be ended from the inbox/);
+  } finally {
+    await app.close();
+    await new Promise(resolve => host.close(resolve));
     rmSync(root, { recursive: true, force: true });
   }
 });

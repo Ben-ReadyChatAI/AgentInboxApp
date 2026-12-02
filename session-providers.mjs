@@ -9,7 +9,7 @@ import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
-import { claudeRelaySocket, operatorPrompt, processStart, readRelayKey, sessionIdPattern, sessionRequest, writeClaudeMessage } from './sessions.mjs';
+import { claudeProcess, claudeRelaySocket, operatorPrompt, processStart, readRelayKey, sessionIdPattern, sessionRequest, writeClaudeMessage } from './sessions.mjs';
 
 const run = promisify(execFile);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -314,7 +314,7 @@ function claudeToken(sessions, record) {
   try {
     const socket = record.messagingSocketPath;
     if (!socket || basename(socket) !== record.pid + '.sock' || !ownedSocket(socket) ||
-        processStart(record.pid, 'claude') !== String(record.procStart)) return '';
+        processStart(record.pid, claudeProcess) !== String(record.procStart)) return '';
     const digest = createHash('sha256').update(realpathSync(socket)).digest('hex');
     const keyFile = join(sessions, record.pid + '.' + digest + '.key');
     const stat = statSync(keyFile);
@@ -334,14 +334,82 @@ function sendClaude(sessions, record, content, key) {
   return writeClaudeMessage(current.messagingSocketPath, token, content, key);
 }
 
-function loadClaude(claudeHome, root) {
+// A folder the operator may start a session in: an existing directory inside the home folder.
+function workFolder(home, path) {
+  if (typeof path !== 'string' || !isAbsolute(path)) return '';
+  try {
+    const base = realpathSync(home);
+    const real = realpathSync(path);
+    if (real !== base && !real.startsWith(base + sep)) return '';
+    return statSync(real).isDirectory() ? real : '';
+  } catch { return ''; }
+}
+
+// Folders where Claude Code sessions ran before, newest first. A project's transcript folder
+// changes when a session starts in it, so its modification time is when one last started.
+function recentFolders(home, claudeHome, claudeConfig, limit = 12) {
+  let projects = {};
+  try { projects = JSON.parse(readFileSync(claudeConfig, 'utf8')).projects || {}; } catch { /* No history yet. */ }
+  const used = Object.keys(projects).flatMap(path => {
+    try {
+      const usedAt = statSync(join(claudeHome, 'projects', path.replace(/[^a-zA-Z0-9]/g, '-'))).mtimeMs;
+      const real = workFolder(home, path);
+      return real ? [{ path: real, usedAt }] : [];
+    } catch { return []; }
+  }).sort((a, b) => b.usedAt - a.usedAt);
+  const seen = new Set();
+  return used.filter(folder => !seen.has(folder.path) && seen.add(folder.path)).slice(0, limit);
+}
+
+function browseFolder(home, path) {
+  const real = workFolder(home, path || home);
+  if (!real) throw rejected('Choose a folder inside your home folder.');
+  // Hidden folders and links that lead outside home are left out.
+  const folders = entries(real).filter(name => !name.startsWith('.') && workFolder(home, join(real, name)))
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })).slice(0, 300);
+  return { path: real, parent: real === realpathSync(home) ? null : dirname(real), folders };
+}
+
+// The Claude Code daemon that hosts background sessions joins the cgroup of whoever starts it.
+// A scope of its own keeps those sessions alive when this bridge service restarts.
+function claudeCommand(claudeBin, args, options) {
+  const scoped = existsSync('/usr/bin/systemd-run') && process.env.XDG_RUNTIME_DIR;
+  return scoped ? run('/usr/bin/systemd-run', ['--user', '--scope', '--collect', '--quiet', '--', claudeBin, ...args], options) :
+    run(claudeBin, args, options);
+}
+
+async function startClaude(claudeBin, home, folder, prompt) {
+  const cwd = workFolder(home, folder);
+  if (!cwd) throw rejected('Choose a folder inside your home folder.');
+  let stdout;
+  try {
+    ({ stdout } = await claudeCommand(claudeBin, ['--bg', '--', prompt], { cwd, timeout: 45_000, maxBuffer: 100_000 }));
+  } catch (error) {
+    const said = `${error.stderr || ''}\n${error.stdout || ''}`;
+    if (/not trusted/i.test(said)) {
+      throw rejected('Claude Code has not been trusted in this folder yet. Open Claude Code there once on the computer, accept the trust prompt, then try again.');
+    }
+    throw rejected('Claude Code could not start a session here. ' + text(said.trim().split('\n')[0], 200));
+  }
+  const short = /backgrounded\s+·\s+([0-9a-f]{8})\b/.exec(stdout)?.[1];
+  if (!short) throw new Error('Claude Code did not report the new session.');
+  return short;
+}
+
+async function stopClaude(claudeBin, sessionId) {
+  // `claude stop` takes the short id `claude --bg` prints: the first eight characters of the session ID.
+  try { await run(claudeBin, ['stop', sessionId.slice(0, 8)], { timeout: 20_000, maxBuffer: 100_000 }); }
+  catch { throw rejected('Claude Code could not stop this session. It may have ended already.'); }
+}
+
+function loadClaude(claudeHome, root, claudeBin) {
   const sessions = join(claudeHome, 'sessions');
   const projects = join(claudeHome, 'projects');
   const key = readRelayKey(root);
   return entries(sessions).filter(name => /^\d+\.json$/.test(name)).flatMap(name => {
     try {
       const record = JSON.parse(readFileSync(join(sessions, name), 'utf8'));
-      const live = processStart(record.pid, 'claude');
+      const live = processStart(record.pid, claudeProcess);
       if (!live || live !== String(record.procStart) || name !== record.pid + '.json' ||
           !uuid.test(record.sessionId || '') || record.entrypoint !== 'cli' || !['interactive', 'bg'].includes(record.kind)) return [];
       const relay = key && claudeRelaySocket(root, record.pid, live, record.sessionId);
@@ -359,6 +427,8 @@ function loadClaude(claudeHome, root) {
           .catch(error => { throw error.status === 409 ? rejected(error.message) : error; }) :
           record.peerProtocol === 1 && claudeToken(sessions, record) ?
             (text, id, images) => sendClaude(sessions, record, withImagePaths(text, images), id) : null,
+        // Only background sessions can be stopped cleanly. A terminal session is ended in its terminal.
+        end: record.kind === 'bg' ? () => stopClaude(claudeBin, record.sessionId) : null,
       }];
     } catch { return []; }
   });
@@ -494,10 +564,13 @@ export function localSessions({
   agyHome = join(homedir(), '.gemini', 'antigravity-cli'),
   discovery = process.env.AGENT_SESSIONS_CODEX_DISCOVERY,
   codexSocketDir = '/tmp/codex-daemon-' + uid(),
+  home = homedir(),
+  claudeConfig = process.env.CLAUDE_CONFIG_DIR ? join(process.env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json'),
+  claudeBin = process.env.AGENT_SESSIONS_CLAUDE || join(homedir(), '.local/bin/claude'),
 } = {}) {
   const sources = new Map([
     ['codex', sessionSource(() => loadCodex(codexHome, discovery, codexSocketDir))],
-    ['claude', sessionSource(() => loadClaude(claudeHome, root))],
+    ['claude', sessionSource(() => loadClaude(claudeHome, root, claudeBin))],
     ['opencode', sessionSource(() => loadOpenCode(root))],
     ['agy', sessionSource(() => loadAgy(agyHome))],
   ]);
@@ -509,6 +582,17 @@ export function localSessions({
     async get(id, { fresh = false } = {}) {
       const source = sources.get(id.split(':')[0]);
       if (source) return (await (fresh ? source.read() : source.cached(id))).get(id);
+    },
+    folders: path => path ? browseFolder(home, path) : { recent: recentFolders(home, claudeHome, claudeConfig), home: realpathSync(home) },
+    // New sessions are Claude Code background sessions. Returns the session ID once the list shows it.
+    async start({ folder, text: prompt }) {
+      const short = await startClaude(claudeBin, home, folder, prompt);
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const found = [...(await sources.get('claude').read()).keys()].find(id => id.startsWith('claude:' + short));
+        if (found) return found;
+        await sleep(500);
+      }
+      return null;
     },
   };
 }

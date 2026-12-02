@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  authorizedRelay, imageType, imageTypes, messageId, readRelayKey, readSessionMessage, sessionImagePath, sessionPath, sessionUploadLimit,
+  authorizedRelay, imageType, imageTypes, messageId, readRelayKey, readSessionMessage, sessionEndPath, sessionImagePath, sessionPath, sessionUploadLimit,
 } from './sessions.mjs';
 import { localSessions } from './session-providers.mjs';
 import { localSummaryModel, sessionSummaries } from './session-summaries.mjs';
@@ -14,11 +14,27 @@ import { claudeSuggester, readSuggestionRequest, replySuggestions } from './sess
 const labels = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', agy: 'Antigravity' };
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 
-function sessionView({ id, title, project, repo, state, startedAt, reply, replyAt, finishedAt, deliver, method }) {
+function sessionView({ id, title, project, repo, state, startedAt, reply, replyAt, finishedAt, deliver, end, method }) {
   return {
     id, title, project, repo, state, startedAt, reply, replyAt, finishedAt,
-    provider: labels[id.split(':')[0]], canSend: !!deliver, method,
+    provider: labels[id.split(':')[0]], canSend: !!deliver, canEnd: !!end, method,
   };
+}
+
+async function readStartRequest(req) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > 20_000) fail(413, 'Message is too large.');
+    chunks.push(chunk);
+  }
+  let data;
+  try { data = JSON.parse(Buffer.concat(chunks)); } catch { fail(400, 'Invalid start request.'); }
+  const text = typeof data?.text === 'string' ? data.text.trim() : '';
+  if (!text || text.length > 4000 || text.includes('\0')) fail(400, 'Enter a first message between 1 and 4000 characters.');
+  if (typeof data.folder !== 'string' || !data.folder || data.folder.length > 4096 || data.folder.includes('\0')) fail(400, 'Choose a folder.');
+  return { folder: data.folder, text };
 }
 
 // Absolute paths to image files, bare or in Markdown, in an agent's reply text.
@@ -120,6 +136,25 @@ export function createSessionHost({ providers, journal = ':memory:', relayKey, s
       // The inbox asks only while a chat is open and its Suggested replies setting is on.
       if (req.method === 'POST' && path === '/suggestions') {
         return json(200, suggestions.read(await readSuggestionRequest(req)));
+      }
+      if (req.method === 'GET' && path === '/folders') {
+        if (!providers.folders) fail(404, 'Session route not found.');
+        try { return json(200, providers.folders(url.searchParams.get('path') || '')); }
+        catch (error) { fail(error.rejected ? 400 : 503, error.rejected ? error.message : 'Folders are unavailable.'); }
+      }
+      if (req.method === 'POST' && path === '/start') {
+        if (!providers.start) fail(404, 'Session route not found.');
+        const request = await readStartRequest(req);
+        try { return json(201, { id: await providers.start(request) }); }
+        catch (error) { fail(error.rejected ? 409 : 503, error.rejected ? error.message : 'Claude Code did not confirm the new session.'); }
+      }
+      const ending = req.method === 'POST' && sessionEndPath.exec(path)?.[1];
+      if (ending) {
+        const session = await providers.get(ending, { fresh: true });
+        if (!session?.end) fail(409, 'This session cannot be ended from the inbox.');
+        try { await session.end(); }
+        catch (error) { fail(error.rejected ? 409 : 503, error.rejected ? error.message : 'The session did not confirm it ended.'); }
+        return json(200, { ended: true });
       }
       if (!sid || !['GET', 'POST'].includes(req.method)) fail(404, 'Session route not found.');
       if (req.method === 'GET') {
