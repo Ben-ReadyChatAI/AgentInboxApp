@@ -15,7 +15,7 @@ import { WebSocketServer } from 'ws';
 import { createApp } from './server.mjs';
 import { createSessionHost } from './session-host.mjs';
 import { localSessions } from './session-providers.mjs';
-import { sessionRequest } from './sessions.mjs';
+import { operatorPrompt, sessionRequest } from './sessions.mjs';
 import { openStore } from './store.mjs';
 import openCode from './opencode-sessions.mjs';
 
@@ -600,6 +600,7 @@ test('Codex shows visible context, opens a known session during a slow refresh, 
     assert.equal(session.reply, 'The tests pass.');
     assert.equal(session.replyAt, Date.parse('2026-11-25T14:00:00Z'));
     assert.equal(session.finishedAt, Date.parse('2026-11-25T14:01:00Z'), 'An aborted turn is not a finished one.');
+    assert.equal(session.requestAt, Date.parse('2026-11-25T14:00:00Z'), 'The latest real request is dated; setup and context entries are not requests.');
     assert.equal(session.repo, 'fixture-repo');
     assert.equal(session.startedAt, createdAt * 1000);
     await session.deliver('See the screenshot.', randomUUID(), ['/state/uploads/a-1.png']);
@@ -660,6 +661,7 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
     mkdirSync(project, { recursive: true });
     writeFileSync(join(project, sessionId + '.jsonl'), [
       { type: 'user', isCompactSummary: true, message: { content: 'This session is being continued from a previous conversation. Summary: Reviewed the first build.' } },
+      { type: 'user', timestamp: '2026-11-25T13:59:00.000Z', message: { content: 'Check the fixture build.' } },
       { type: 'assistant', timestamp: '2026-11-25T14:00:00.000Z', message: { content: [{ type: 'text', text: 'Visible reply' }] } },
       { type: 'system', subtype: 'turn_duration', timestamp: '2026-11-25T14:01:00.000Z' },
       { type: 'assistant', timestamp: '2026-11-25T14:05:00.000Z', message: { content: [{ type: 'tool_use' }] } },
@@ -703,6 +705,7 @@ test('Claude reads its terminal title and context, and resolves its peer socket'
     assert.equal(item.reply, 'Visible reply');
     assert.equal(item.replyAt, Date.parse('2026-11-25T14:00:00.000Z'));
     assert.equal(item.finishedAt, Date.parse('2026-11-25T14:01:00.000Z'));
+    assert.equal(item.requestAt, Date.parse('2026-11-25T13:59:00.000Z'), 'A last-prompt entry has no time, so the dated user entry is used.');
     const reply = once(lines, 'line');
     await item.deliver('A message from the phone.', randomUUID());
     const { authenticated, message } = JSON.parse((await reply)[0]);
@@ -788,6 +791,8 @@ esac
     }
 
     assert.equal(await adapter.start({ folder: at('alias'), text: '--help me fix the build' }), 'claude:' + sessionId);
+    assert.equal(JSON.parse(readFileSync(join(home, 'started-sessions.json'), 'utf8'))['claude:' + sessionId].cwd, at('work'),
+      'The inbox records the session it started, with its real folder');
     await assert.rejects(adapter.start({ folder: at('untrusted'), text: 'Hi' }), { rejected: true, message: /not been trusted/ });
     await assert.rejects(adapter.start({ folder: outside, text: 'Hi' }), { rejected: true, message: /inside your home folder/ });
     const item = await adapter.get('claude:' + sessionId, { fresh: true });
@@ -907,7 +912,7 @@ test('The inbox starts a session in a chosen folder and ends a background sessio
   }
 });
 
-test('Codex starts a named conversation in the daemon with its defaults and ends only the ones the inbox started', { timeout: 10000 }, async () => {
+test('Codex starts a named conversation in the daemon with its defaults and ends only the ones the inbox started', { timeout: 15000 }, async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-codex-start-')));
   const codexHome = join(home, '.codex');
   const sockets = join(home, 'sockets');
@@ -923,9 +928,11 @@ test('Codex starts a named conversation in the daemon with its defaults and ends
   const serve = async (name, profile) => {
     const server = createServer();
     const mock = new WebSocketServer({ server });
-    mock.on('connection', client => client.on('message', raw => {
+    mock.on('connection', client => client.on('message', async raw => {
       const { id, method, params } = JSON.parse(raw);
       if (method !== 'initialize' && method !== 'initialized') calls.push([name, method, params]);
+      // The real daemon can take a few seconds to archive a conversation that is still working.
+      if (method === 'thread/archive') await sleep(2500);
       if (method === 'thread/start') threads[started] = thread(started, { threadSource: params.threadSource, name: null });
       if (method === 'thread/archive') delete threads[params.threadId];
       const result = {
@@ -944,9 +951,14 @@ test('Codex starts a named conversation in the daemon with its defaults and ends
   const closers = [await serve('a', other), await serve('b', codexHome)];
   try {
     const adapter = localSessions({ root: home, home, codexHome, codexSocketDir: sockets, claudeHome: home, agyHome: home, kimiHome: home });
+    assert.equal((await adapter.list()).length, 1, 'The phone has the session list open before it starts one');
+    calls.length = 0;
     const id = await adapter.start({ agent: 'codex', folder: join(home, 'alias'), text: 'Fix the flaky test\nThen report back.' });
     assert.equal(id, 'codex:' + started);
-    assert.deepEqual(calls.map(([name, method]) => name + ' ' + method), ['b thread/start', 'b thread/name/set', 'b turn/start'],
+    assert.ok(await adapter.get(id), 'The new session opens straight away, not 404, even though the list was just read');
+    assert.ok(JSON.parse(readFileSync(join(home, 'started-sessions.json'), 'utf8'))[id].started, 'The inbox records the conversation it started');
+    assert.deepEqual(calls.map(([name, method]) => name + ' ' + method).filter(call => !/loaded\/list|thread\/read/.test(call)),
+      ['b thread/start', 'b thread/name/set', 'b turn/start'],
       'A daemon for another Codex profile is skipped');
     assert.deepEqual(calls[0][2], { cwd: join(home, 'work'), threadSource: 'agent-inbox' }, 'No model or settings override: Codex uses its defaults');
     assert.deepEqual(calls[1][2], { threadId: started, name: 'Fix the flaky test' });
@@ -1062,6 +1074,122 @@ setTimeout(() => {
     assert.equal(calls().length, 2, 'The refused message never reached Kimi');
   } finally {
     if (runtime !== undefined) process.env.XDG_RUNTIME_DIR = runtime;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('Sessions started from the phone stay listed after their agent stops them, and the next message resumes them', { timeout: 15000 }, async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-stopped-')));
+  const work = join(home, 'work');
+  const sockets = join(home, 'sockets');
+  mkdirSync(work);
+  mkdirSync(sockets);
+  const claudeId = randomUUID();
+  const codexId = randomUUID();
+  const endedId = randomUUID();
+  writeFileSync(join(home, 'started-sessions.json'), JSON.stringify({
+    ['claude:' + claudeId]: { started: 1795615200000, cwd: work },
+    ['codex:' + codexId]: { started: 1795615200000, cwd: work },
+    ['claude:' + endedId]: { started: 1795615200000, cwd: work, ended: 1795615300000 },
+  }));
+  const log = join(home, 'claude-calls.log');
+  const claudeBin = join(home, 'claude');
+  writeFileSync(claudeBin, `#!/bin/sh\nprintf '%s|' "$(pwd -P)" "$@" >> '${log}'; echo >> '${log}'\necho 'backgrounded · ${claudeId.slice(0, 8)}'\n`, { mode: 0o755 });
+  const calls = [];
+  const server = createServer();
+  const mock = new WebSocketServer({ server });
+  mock.on('connection', client => client.on('message', raw => {
+    const { id, method, params } = JSON.parse(raw);
+    if (!['initialize', 'initialized', 'thread/loaded/list', 'thread/read'].includes(method)) calls.push([method, params]);
+    const result = {
+      initialize: { codexHome: home },
+      'thread/loaded/list': { data: [] },
+      // A daemon restart unloaded the conversation; Codex still has it on disk.
+      'thread/read': { thread: { id: codexId, cwd: work, createdAt: 1795615200, source: 'vscode', threadSource: 'agent-inbox', status: { type: 'notLoaded' }, name: 'Earlier work' } },
+    }[method] ?? {};
+    if (id !== undefined) client.send(JSON.stringify({ id, result }));
+  }));
+  server.listen(join(sockets, 'c'.repeat(64)));
+  await once(server, 'listening');
+  try {
+    const adapter = localSessions({ root: home, home, claudeHome: home, claudeBin, codexHome: home, codexSocketDir: sockets, agyHome: home, kimiHome: home });
+    const listed = await adapter.list();
+    assert.deepEqual(listed.map(row => [row.id, row.state]).sort(), [['claude:' + claudeId, 'Stopped'], ['codex:' + codexId, 'Stopped']].sort(),
+      'Both stopped sessions stay listed; an ended one does not');
+    const claude = listed.find(row => row.id.startsWith('claude:'));
+    const codex = listed.find(row => row.id.startsWith('codex:'));
+    assert.equal(codex.title, 'Earlier work');
+    assert.ok(claude.deliver && claude.end && codex.deliver && codex.end);
+
+    await claude.deliver('Carry on', randomUUID(), ['/state/uploads/s-1.png']);
+    assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+      `${work}|--bg|--resume|${claudeId}|--|${operatorPrompt}Carry on\n[Image attached by the operator: /state/uploads/s-1.png — open it to view it]|`,
+    ].join('\n').split('\n'), 'Claude Code resumes the same session, in its folder, with the message');
+    const key = randomUUID();
+    await codex.deliver('Carry on', key);
+    assert.deepEqual(calls, [
+      ['thread/resume', { threadId: codexId }],
+      ['turn/start', { threadId: codexId, clientUserMessageId: 'agent-inbox:' + key, input: [{ type: 'text', text: 'Carry on', text_elements: [] }] }],
+    ], 'Codex loads the conversation again, then starts the turn');
+
+    await claude.end();
+    await codex.end();
+    assert.deepEqual(calls.at(-1), ['thread/archive', { threadId: codexId }]);
+    adapter.forget('claude:' + claudeId);
+    adapter.forget('codex:' + codexId);
+    assert.deepEqual(await adapter.list(), [], 'Ended sessions leave the list');
+  } finally {
+    await new Promise(resolve => mock.close(resolve));
+    await new Promise(resolve => server.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('After End, a list refresh that began earlier cannot bring the ended session back', { timeout: 10000 }, async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-end-race-')));
+  const id = randomUUID();
+  const threads = new Set([id]);
+  let gate = null;
+  let asked = null;
+  const server = createServer();
+  const mock = new WebSocketServer({ server });
+  mock.on('connection', client => client.on('message', async raw => {
+    const { id: call, method, params } = JSON.parse(raw);
+    if (method === 'thread/archive') threads.delete(params.threadId);
+    // The list is taken when the request arrives, so a held reply is a stale one.
+    const loaded = [...threads];
+    if (method === 'thread/loaded/list' && gate) {
+      asked.resolve();
+      await gate.promise;
+    }
+    const result = {
+      initialize: { codexHome: home },
+      'thread/loaded/list': { data: loaded },
+      'thread/read': { thread: { id, cwd: home, createdAt: 1795615200, source: 'vscode', threadSource: 'agent-inbox', canAcceptDirectInput: true } },
+    }[method] ?? {};
+    if (call !== undefined) client.send(JSON.stringify({ id: call, result }));
+  }));
+  server.listen(join(home, 'd'.repeat(64)));
+  await once(server, 'listening');
+  try {
+    const adapter = localSessions({ root: home, home, codexHome: home, codexSocketDir: home, claudeHome: home, agyHome: home, kimiHome: home });
+    const [row] = await adapter.list();
+    assert.equal(row.id, 'codex:' + id);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    t.mock.timers.tick(2000);
+    gate = Promise.withResolvers();
+    asked = Promise.withResolvers();
+    await adapter.list(); // Serves the snapshot and starts a refresh, which the daemon holds.
+    await asked.promise;
+    await row.end();
+    adapter.forget(row.id);
+    const after = adapter.list();
+    gate.resolve();
+    assert.deepEqual(await after, [], 'The refresh from before End is discarded');
+  } finally {
+    gate?.resolve();
+    await new Promise(resolve => mock.close(resolve));
+    await new Promise(resolve => server.close(resolve));
     rmSync(home, { recursive: true, force: true });
   }
 });
