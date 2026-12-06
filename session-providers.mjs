@@ -112,6 +112,7 @@ function codexRequest(entry) {
 function codexContext(root, path, preview) {
   const replies = [];
   let request = '';
+  let requestAt;
   let summary = '';
   let finishedAt;
   for (const entry of transcriptEntries(root, path)) {
@@ -126,7 +127,9 @@ function codexContext(root, path, preview) {
     if (entry.type === 'response_item' && item.type === 'message') {
       if (item.role === 'assistant') rememberReply(replies, messageText(item.content, 'output_text'), entry.timestamp);
     }
-    request ||= codexRequest(entry);
+    const asked = codexRequest(entry);
+    request ||= asked;
+    if (asked) requestAt ??= Date.parse(entry.timestamp);
     if (replies.length === replyHistoryLimit && request && summary && finishedAt) break;
   }
   let topic = requestText(preview);
@@ -136,7 +139,7 @@ function codexContext(root, path, preview) {
       if (topic) break;
     }
   }
-  return { ...recentReplies(replies), request, summary, topic, finishedAt: finishedAt || null };
+  return { ...recentReplies(replies), request, requestAt, summary, topic, finishedAt: finishedAt || null };
 }
 
 function claudeRequest(entry) {
@@ -151,6 +154,7 @@ function claudeContext(root, record) {
   const file = join(root, project, record.sessionId + '.jsonl');
   const replies = [];
   let request = '';
+  let requestAt;
   let summary = '';
   let savedTitle = '';
   let generatedTitle = '';
@@ -169,7 +173,10 @@ function claudeContext(root, record) {
         summary = contextText(content.replace(/^This session is being continued from a previous conversation[\s\S]*?\bSummary:\s*/, ''));
       }
     }
-    request ||= claudeRequest(entry);
+    const asked = claudeRequest(entry);
+    request ||= asked;
+    // A last-prompt entry carries no time, so only a real user entry dates the request.
+    if (asked) requestAt ??= Date.parse(entry.timestamp);
     if (entry.type === 'assistant') rememberReply(replies, messageText(entry.message?.content), entry.timestamp);
     if (replies.length === replyHistoryLimit && request && summary && savedTitle && generatedTitle && finishedAt) break;
   }
@@ -184,7 +191,7 @@ function claudeContext(root, record) {
     }
   }
   return {
-    title: text(nativeTitle, 200) || titleOf('', record.cwd), ...recentReplies(replies), request, summary, topic,
+    title: text(nativeTitle, 200) || titleOf('', record.cwd), ...recentReplies(replies), request, requestAt, summary, topic,
     finishedAt: finishedAt || null,
   };
 }
@@ -258,9 +265,10 @@ function isCodexConversation(thread) {
     !thread.ephemeral && !thread.parentThreadId && !thread.attachedToThreadId && !thread.agentRole;
 }
 
-async function loadCodex(codexHome, discovery, dir) {
+async function loadCodex(codexHome, discovery, dir, root) {
   const sockets = codexSockets(dir);
   const sessionsRoot = join(codexHome, 'sessions');
+  const started = startedRegistry(root);
   const sources = sockets.map(socket => withCodex(socket, codexHome, async rpc => {
     let cursor;
     const ids = [];
@@ -269,9 +277,28 @@ async function loadCodex(codexHome, discovery, dir) {
       ids.push(...page.data);
       cursor = page.nextCursor || undefined;
     } while (cursor && ids.length < 500);
-    const result = await Promise.allSettled(ids.map(async id => {
+    const stoppedIds = ownedStopped(root, 'codex', new Set(ids.map(id => 'codex:' + id))).map(([id]) => id.slice(6)).filter(id => uuid.test(id));
+    const result = await Promise.allSettled([...ids, ...stoppedIds].map(async id => {
       const { thread } = await rpc('thread/read', { threadId: id, includeTurns: false });
       if (!isCodexConversation(thread)) return null;
+      const stopped = thread.status?.type === 'notLoaded';
+      if (stopped && thread.threadSource !== inboxThreadSource) return null;
+      const end = () => withCodex(socket, codexHome, send => send('thread/archive', { threadId: thread.id }), 15_000)
+        .then(() => started.update('codex:' + thread.id, { ended: Date.now() }));
+      if (stopped) {
+        return {
+          id: 'codex:' + thread.id, title: titleOf(thread.name, thread.cwd), project: basename(thread.cwd || ''),
+          repo: repoOf(thread.cwd), startedAt: thread.createdAt * 1000, state: 'Stopped', stopped: true,
+          ...codexContext(sessionsRoot, thread.path, thread.preview), method: 'queue', end,
+          deliver: (content, key, images = []) => withCodex(socket, codexHome, async send => {
+            await send('thread/resume', { threadId: thread.id });
+            await send('turn/start', {
+              threadId: thread.id, clientUserMessageId: 'agent-inbox:' + key,
+              input: [...content ? [{ type: 'text', text: content, text_elements: [] }] : [], ...images.map(path => ({ type: 'localImage', path }))],
+            });
+          }, 30_000),
+        };
+      }
       return {
         id: 'codex:' + thread.id,
         title: titleOf(thread.name, thread.cwd),
@@ -295,9 +322,9 @@ async function loadCodex(codexHome, discovery, dir) {
           });
           if (!result?.queuedSubmission?.id) throw new Error('No queue receipt');
         }) : null,
-        // Only conversations the inbox started can be ended from it. Archiving keeps them restorable in Codex.
-        end: thread.threadSource === inboxThreadSource ?
-          () => withCodex(socket, codexHome, send => send('thread/archive', { threadId: thread.id })) : null,
+        // Only conversations the inbox started can be ended from it. Archiving keeps them restorable in Codex,
+        // and can take a few seconds for a conversation that is still working.
+        end: thread.threadSource === inboxThreadSource ? end : null,
       };
     }));
     return result.flatMap(value => value.status === 'fulfilled' && value.value ? [value.value] : []);
@@ -305,13 +332,13 @@ async function loadCodex(codexHome, discovery, dir) {
 
   const direct = new Map();
   const candidates = await Promise.allSettled(sources);
-  for (const source of candidates) {
-    if (source.status === 'rejected') continue;
-    for (const row of source.value) {
-      if (direct.has(row.id)) direct.get(row.id).deliver = null;
-      else direct.set(row.id, row);
-    }
+  const rows = candidates.flatMap(source => source.status === 'fulfilled' ? source.value : []);
+  // A thread loaded in any daemon wins over a stopped copy of it read from another.
+  for (const row of rows.filter(row => !row.stopped)) {
+    if (direct.has(row.id)) direct.get(row.id).deliver = null;
+    else direct.set(row.id, row);
   }
+  for (const row of rows.filter(row => row.stopped)) if (!direct.has(row.id)) direct.set(row.id, row);
   if (discovery) {
     let db;
     try {
@@ -422,6 +449,15 @@ async function startClaude(claudeBin, home, folder, prompt) {
   return short;
 }
 
+async function resumeClaude(claudeBin, sessionId, cwd, prompt) {
+  try {
+    await claudeCommand(claudeBin, ['--bg', '--resume', sessionId, '--', operatorPrompt + prompt], { cwd, timeout: 45_000, maxBuffer: 100_000 });
+  } catch (error) {
+    const said = `${error.stderr || ''}\n${error.stdout || ''}`.trim().split('\n')[0];
+    throw rejected('Claude Code could not resume this session. ' + text(said, 200));
+  }
+}
+
 async function stopClaude(claudeBin, sessionId) {
   // `claude stop` takes the short id `claude --bg` prints: the first eight characters of the session ID.
   try { await run(claudeBin, ['stop', sessionId.slice(0, 8)], { timeout: 20_000, maxBuffer: 100_000 }); }
@@ -432,7 +468,8 @@ function loadClaude(claudeHome, root, claudeBin) {
   const sessions = join(claudeHome, 'sessions');
   const projects = join(claudeHome, 'projects');
   const key = readRelayKey(root);
-  return entries(sessions).filter(name => /^\d+\.json$/.test(name)).flatMap(name => {
+  const started = startedRegistry(root);
+  const live = entries(sessions).filter(name => /^\d+\.json$/.test(name)).flatMap(name => {
     try {
       const record = JSON.parse(readFileSync(join(sessions, name), 'utf8'));
       const live = processStart(record.pid, claudeProcess);
@@ -454,10 +491,22 @@ function loadClaude(claudeHome, root, claudeBin) {
           record.peerProtocol === 1 && claudeToken(sessions, record) ?
             (text, id, images) => sendClaude(sessions, record, withImagePaths(text, images), id) : null,
         // Only background sessions can be stopped cleanly. A terminal session is ended in its terminal.
-        end: record.kind === 'bg' ? () => stopClaude(claudeBin, record.sessionId) : null,
+        end: record.kind === 'bg' ? () => stopClaude(claudeBin, record.sessionId)
+          .then(() => started.update('claude:' + record.sessionId, { ended: Date.now() })) : null,
       }];
     } catch { return []; }
   });
+  const stopped = ownedStopped(root, 'claude', new Set(live.map(row => row.id))).flatMap(([id, entry]) => {
+    const sessionId = id.slice(7);
+    if (!uuid.test(sessionId)) return [];
+    return [{
+      id, project: basename(entry.cwd), repo: repoOf(entry.cwd), startedAt: entry.started, state: 'Stopped',
+      ...claudeContext(projects, { cwd: entry.cwd, sessionId }), method: 'queue',
+      deliver: (content, messageKey, images) => resumeClaude(claudeBin, sessionId, entry.cwd, withImagePaths(content, images)),
+      end: async () => started.update(id, { ended: Date.now() }),
+    }];
+  });
+  return [...live, ...stopped];
 }
 
 async function loadOpenCode(root) {
@@ -560,8 +609,8 @@ const kimiLaunched = new Set();
 const kimiKey = id => id.replace(/^session_/, '');
 
 // Sessions the inbox started, and those the operator ended, beside the bridge's other state.
-function kimiRegistry(root) {
-  const file = join(root, 'kimi-sessions.json');
+function registryFile(root, name) {
+  const file = join(root, name);
   const read = () => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; } };
   return {
     read,
@@ -573,6 +622,14 @@ function kimiRegistry(root) {
     },
   };
 }
+
+const kimiRegistry = root => registryFile(root, 'kimi-sessions.json');
+// Claude Code and Codex sessions started from the phone, keyed by inbox ID, with their folder. They stay
+// listed after their agent stops them (Claude Code retires idle background sessions after an hour; a
+// Codex daemon restart unloads every thread), and the next message resumes them.
+const startedRegistry = root => registryFile(root, 'started-sessions.json');
+const ownedStopped = (root, provider, live) => Object.entries(startedRegistry(root).read())
+  .filter(([id, entry]) => id.startsWith(provider + ':') && entry.started && !entry.ended && typeof entry.cwd === 'string' && !live.has(id));
 
 function kimiIndex(home) {
   const found = new Map();
@@ -615,15 +672,18 @@ const kimiRequest = entry => entry.type === 'turn.prompt' && entry.origin?.kind 
 function kimiContext(root, file) {
   const replies = [];
   let request = '';
+  let requestAt;
   let finishedAt;
   for (const entry of transcriptEntries(root, file)) {
     if (entry.type === 'turn.ended') finishedAt ??= entry.time;
     const part = entry.type === 'context.append_loop_event' && entry.event?.type === 'content.part' && entry.event.part;
     if (part?.type === 'text') rememberReply(replies, part.text, entry.time);
-    request ||= kimiRequest(entry);
+    const asked = kimiRequest(entry);
+    request ||= asked;
+    if (asked) requestAt ??= entry.time;
     if (replies.length === replyHistoryLimit && request && finishedAt) break;
   }
-  return { ...recentReplies(replies), request, finishedAt: finishedAt || null };
+  return { ...recentReplies(replies), request, requestAt, finishedAt: finishedAt || null };
 }
 
 function loadKimi(home, root, kimiBin) {
@@ -696,6 +756,8 @@ function sessionSource(load) {
   let snapshot;
   let refreshedAt = 0;
   let pending;
+  let started = 0;
+  let applied = 0;
 
   async function read() {
     const found = new Map();
@@ -706,23 +768,39 @@ function sessionSource(load) {
     return found;
   }
 
+  // Reads finish out of order, so only a read that started later than the current snapshot replaces it.
+  function refresh() {
+    const sequence = ++started;
+    return read().then(rows => {
+      if (sequence > applied) {
+        applied = sequence;
+        snapshot = rows;
+        refreshedAt = Date.now();
+      }
+      return rows;
+    });
+  }
+
   function cached(id) {
+    // A session missing from the snapshot may have just started, so it gets a read of its own: a read
+    // already in flight may have begun before the session existed.
+    if (id && snapshot && !snapshot.has(id)) return refresh();
     if (snapshot && Date.now() - refreshedAt < 1800) return snapshot;
     // Let cached responses go out before provider discovery reads local transcripts.
-    pending ??= setImmediate().then(read).then(rows => {
-      snapshot = rows;
-      refreshedAt = Date.now();
-      return rows;
-    }).finally(() => { pending = undefined; });
-    if (!snapshot || (id && !snapshot.has(id))) return pending;
+    if (!pending) {
+      const next = setImmediate().then(refresh).finally(() => { if (pending === next) pending = undefined; });
+      pending = next;
+    }
+    if (!snapshot) return pending;
     pending.catch(() => {});
     // Nobody has polled for a while, so wait briefly for current rows instead of serving old ones.
     if (Date.now() - refreshedAt > 10_000) return Promise.race([pending, sleep(1000, snapshot, { ref: false })]).catch(() => snapshot);
     return snapshot;
   }
 
-  // Dropping the snapshot makes the next caller wait for a fresh read instead of seeing a stale row.
-  return { read, cached, reset: () => { snapshot = undefined; } };
+  // After an End the next caller waits for a fresh read: the snapshot goes, and a read already in flight
+  // (which may still list the ended session) is neither applied nor handed out.
+  return { read, refresh, cached, reset: () => { snapshot = undefined; pending = undefined; applied = started; } };
 }
 
 export function localSessions({
@@ -738,7 +816,7 @@ export function localSessions({
   kimiBin = process.env.AGENT_SESSIONS_KIMI || join(homedir(), '.kimi-code/bin/kimi'),
 } = {}) {
   const sources = new Map([
-    ['codex', sessionSource(() => loadCodex(codexHome, discovery, codexSocketDir))],
+    ['codex', sessionSource(() => loadCodex(codexHome, discovery, codexSocketDir, root))],
     ['claude', sessionSource(() => loadClaude(claudeHome, root, claudeBin))],
     ['opencode', sessionSource(() => loadOpenCode(root))],
     ['agy', sessionSource(() => loadAgy(agyHome))],
@@ -755,15 +833,19 @@ export function localSessions({
     },
     forget: id => sources.get(id.split(':')[0])?.reset(),
     folders: path => path ? browseFolder(home, path) : { recent: recentFolders(home, claudeHome, claudeConfig), home: realpathSync(home) },
-    // Returns the new session's ID, or null when Claude Code started it but the list does not show it yet.
+    // Returns the new session's ID, or null when the agent started it but the list does not show it yet.
     async start({ folder, text: prompt, agent = 'claude' }) {
-      if (agent === 'codex') return startCodex(codexHome, codexSocketDir, home, folder, prompt);
-      if (agent === 'kimi') return startKimi(kimiBin, kimiHome, home, root, folder, prompt);
-      const short = await startClaude(claudeBin, home, folder, prompt);
-      for (let attempt = 0; attempt < 20; attempt++) {
-        const found = [...(await sources.get('claude').read()).keys()].find(id => id.startsWith('claude:' + short));
-        if (found) return found;
-        await sleep(500);
+      const prefix = agent === 'codex' ? await startCodex(codexHome, codexSocketDir, home, folder, prompt) :
+        agent === 'kimi' ? await startKimi(kimiBin, kimiHome, home, root, folder, prompt) :
+        'claude:' + await startClaude(claudeBin, home, folder, prompt);
+      // The phone opens the session next, so it must be in the list first or that page reports it gone.
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const found = [...(await sources.get(agent).refresh()).keys()].find(id => id.startsWith(prefix));
+        if (found) {
+          if (agent !== 'kimi') startedRegistry(root).update(found, { started: Date.now(), cwd: workFolder(home, folder) });
+          return found;
+        }
+        await sleep(250);
       }
       return null;
     },
