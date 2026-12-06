@@ -1193,3 +1193,44 @@ test('After End, a list refresh that began earlier cannot bring the ended sessio
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('A Claude Code session that moved into a worktree still shows its replies', { timeout: 10000 }, async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'inbox-worktree-')));
+  const project = join(root, 'repo');
+  const worktree = join(project, '.claude', 'worktrees', 'fix-alarms');
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(join(root, 'sessions'));
+  const sessionId = randomUUID();
+  // Claude Code keeps writing the transcript under the folder the session started in.
+  const transcripts = join(root, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(transcripts, { recursive: true });
+  writeFileSync(join(transcripts, sessionId + '.jsonl'), JSON.stringify({
+    type: 'assistant', timestamp: '2026-12-06T06:17:01.000Z', message: { content: [{ type: 'text', text: 'Of the four bugs, one is real.' }] },
+  }) + '\n');
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    process.title = 'claude';
+    const [file, sessionId, cwd] = process.argv.slice(1);
+    const stat = readFileSync('/proc/self/stat', 'utf8');
+    const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    writeFileSync(file.replace('PID', process.pid), JSON.stringify({ pid: process.pid, procStart, sessionId, cwd, entrypoint: 'cli', kind: 'bg', status: 'idle', startedAt: Date.now() }));
+    console.log('ready');
+    setInterval(() => {}, 1000);
+  `, join(root, 'sessions', 'PID.json'), sessionId, worktree], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const lines = createInterface({ input: child.stdout });
+  try {
+    assert.equal((await once(lines, 'line'))[0], 'ready');
+    const adapter = localSessions({ root, claudeHome: root, agyHome: root, codexHome: root, codexSocketDir: root, kimiHome: root });
+    const item = await adapter.get('claude:' + sessionId);
+    assert.equal(item?.reply, 'Of the four bugs, one is real.', 'The reply is found under the folder the session started in');
+    assert.equal(item.project, 'fix-alarms');
+  } finally {
+    lines.close();
+    if (child.exitCode === null) {
+      const exit = once(child, 'exit');
+      child.kill();
+      await exit;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
