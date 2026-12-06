@@ -149,9 +149,16 @@ function claudeRequest(entry) {
   return '';
 }
 
+// Claude Code keeps a session's transcript under the folder it started in. A session that moved into a
+// worktree (<project>/.claude/worktrees/<name>) reports the worktree as its folder, so look upward too.
+function claudeTranscript(root, record) {
+  const at = dir => join(root, dir.replace(/[^a-zA-Z0-9]/g, '-'), record.sessionId + '.jsonl');
+  for (let dir = record.cwd; dir !== dirname(dir); dir = dirname(dir)) if (existsSync(at(dir))) return at(dir);
+  return at(record.cwd);
+}
+
 function claudeContext(root, record) {
-  const project = record.cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  const file = join(root, project, record.sessionId + '.jsonl');
+  const file = claudeTranscript(root, record);
   const replies = [];
   let request = '';
   let requestAt;
